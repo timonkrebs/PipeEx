@@ -221,6 +221,11 @@ x.Let((v, ct) => LoadAAsync(v, ct))      // started immediately, observes the to
  .Await((source, a, b) => source + a + b);
 ```
 
+If a stage fits both with and without the token, PipeEx uses it without: `x.I(FetchAsync)` calls
+`FetchAsync(v)` even when a `FetchAsync(v, ct)` exists too. Write `(v, ct) => FetchAsync(v, ct)` to pass
+the token on. Likewise, `(a, b) => …` on a two-element tuple means its two elements, unless `b` is used
+as a token.
+
 #### Concurrent async-let with `Let` / `Await`
 
 `Let` starts an additional asynchronous computation that runs concurrently with the source, and

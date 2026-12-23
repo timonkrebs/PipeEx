@@ -2,7 +2,7 @@
 
 namespace PipeEx.StructuredConcurrency;
 
-public static class StructuredConcurrency
+public static partial class StructuredConcurrency
 {
     [OverloadResolutionPriority(1)]
     public static async StructuredTask<TResult> I<TSource, TResult>(this TSource source, Func<TSource, Task<TResult>> func)
@@ -45,8 +45,16 @@ public static class StructuredConcurrency
     // token still gates each await (via CheckedAwait), so even a job that ignores the token it was
     // handed cannot complete the chain successfully: the chain waits for the job to finish, then the
     // checkpoint after it discards the result and completes the chain as canceled.
+    //
+    // Every overload that takes a token has a negative priority: here, on Let and on the generated tuple
+    // overloads. So a token-free overload wins whenever both fit, e.g. for a method that exists with and
+    // without a token, or for (a, b) => ... on a pair, which could also mean the pair and a token. Among
+    // the token overloads the most specific source wins, so a job that ignores its value still waits for
+    // the source. C# compares priorities only within one class, which is why the generated tuple
+    // overloads are part of this one.
 
     // Value source: opens a pipe owning a fresh CancellationTokenSource and hands its token to the job.
+    [OverloadResolutionPriority(-4)]
     public static StructuredTask<TResult> I<TSource, TResult>(this TSource source, Func<TSource, CancellationToken, Task<TResult>> func)
     {
         var cts = new CancellationTokenSource();
@@ -58,6 +66,7 @@ public static class StructuredConcurrency
     }
 
     // Task source: awaits the source, then runs the cancellation-aware job under a fresh owned token.
+    [OverloadResolutionPriority(-3)]
     public static StructuredTask<TResult> I<TSource, TResult>(this Task<TSource> source, Func<TSource, CancellationToken, Task<TResult>> func)
     {
         var cts = new CancellationTokenSource();
@@ -72,17 +81,17 @@ public static class StructuredConcurrency
 
     // StructuredTask source: shares the carried token (ownership transfer), so the job observes the same
     // cancellation that flows along the chain and cancelling the chain interrupts it while it runs.
+    [OverloadResolutionPriority(-2)]
     public static StructuredTask<TResult> I<TSource, TResult>(this StructuredTask<TSource> source, Func<TSource, CancellationToken, Task<TResult>> func)
         => new StructuredTask<TResult>(CheckedChain(source, func), source);
 
     /// <summary>
     /// Observes <paramref name="ct"/> immediately before and after awaiting <paramref name="task"/> so an
     /// awaiting chain stops at the nearest await once cancellation is requested. Centralises the
-    /// check-await-check pattern repeated across the awaiting <c>I</c> / <c>Let</c> / <c>Await</c> overloads.
-    /// Internal (rather than private) so the generated cancellation-aware tuple <c>I</c> overloads can
-    /// route through the same checked path instead of bypassing cancellation with plain awaits.
+    /// check-await-check pattern repeated across the awaiting <c>I</c> / <c>Let</c> / <c>Await</c> overloads,
+    /// including the generated tuple <c>I</c> overloads.
     /// </summary>
-    internal static async Task<T> CheckedAwait<T>(this Task<T> task, CancellationToken ct)
+    private static async Task<T> CheckedAwait<T>(this Task<T> task, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         var result = await task.ConfigureAwait(false);
@@ -241,7 +250,7 @@ public static class StructuredConcurrency
     /// Wraps <see cref="ChainInnerStructured"/> as a <see cref="StructuredTask{T}"/> carrying
     /// <paramref name="cts"/>. Used by the generated tuple overloads and the scalar <c>I</c> overloads.
     /// </summary>
-    internal static StructuredTask<TResult> ChainTupleToStructured<TTuple, TResult>(Task<TTuple> source, Func<TTuple, StructuredTask<TResult>> func, CancellationTokenSource cts)
+    private static StructuredTask<TResult> ChainTupleToStructured<TTuple, TResult>(Task<TTuple> source, Func<TTuple, StructuredTask<TResult>> func, CancellationTokenSource cts)
         => new StructuredTask<TResult>(ChainInnerStructured(source, func, cts), cts);
 
     /// <summary>
@@ -253,7 +262,7 @@ public static class StructuredConcurrency
     /// Sharing keeps the whole pipe on one CancellationTokenSource, matching the Task-returning overloads.
     /// Used by the scalar and generated tuple <c>StructuredTask -&gt; StructuredTask</c> <c>I</c> overloads.
     /// </summary>
-    internal static StructuredTask<TResult> ChainStructuredToStructured<TSource, TResult>(StructuredTask<TSource> source, Func<TSource, StructuredTask<TResult>> func)
+    private static StructuredTask<TResult> ChainStructuredToStructured<TSource, TResult>(StructuredTask<TSource> source, Func<TSource, StructuredTask<TResult>> func)
     {
         var cts = source.CancellationTokenSource;
         var result = new StructuredTask<TResult>(ChainInnerStructured(source.Task, func, cts), cts);
@@ -271,6 +280,7 @@ public static class StructuredConcurrency
     // chain interrupts it in flight. Unlike the token-free overload above — whose fresh
     // CancellationTokenSource the eagerly-started deferred never observes — the deferred here is handed
     // the token, so the chain's CancellationTokenSource actually reaches the running work.
+    [OverloadResolutionPriority(-4)]
     public static StructuredDeferredTask<TSource, TDeferred> Let<TSource, TDeferred>(this TSource source, Func<TSource, CancellationToken, Task<TDeferred>> func)
     {
         var cts = new CancellationTokenSource();
@@ -292,9 +302,9 @@ public static class StructuredConcurrency
         => new StructuredDeferredTask<TSource, TDeferred>(source, CheckedChain(source, func));
 
     // Cancellation-aware StructuredTask-source Let: the deferred work is handed the source's token (via
-    // the token-aware CheckedChain) so cancellation reaches it while it runs. Priority mirrors the
-    // token-free overload above so a deferred-source Let still wins when chaining onto a deferred task.
-    [OverloadResolutionPriority(1)]
+    // the token-aware CheckedChain) so cancellation reaches it while it runs. Ranked below the
+    // deferred-source overload, which has to win when chaining onto a deferred task.
+    [OverloadResolutionPriority(-3)]
     public static StructuredDeferredTask<TSource, TDeferred> Let<TSource, TDeferred>(this StructuredTask<TSource> source, Func<TSource, CancellationToken, Task<TDeferred>> func)
         => new StructuredDeferredTask<TSource, TDeferred>(source, CheckedChain(source, func));
 
@@ -303,14 +313,15 @@ public static class StructuredConcurrency
 
     // Prioritised above the StructuredTask-source Let (which carries OverloadResolutionPriority(1) and
     // matches a StructuredDeferredTask via inheritance) so that chaining a source-arg Let onto a deferred
-    // task keeps the earlier deferred instead of collapsing back to a single-deferred result.
-    [OverloadResolutionPriority(2)]
+    // task keeps the earlier deferred instead of collapsing back to a single-deferred result. Also above
+    // the StructuredTask-returning overload below, which an async lambda would otherwise prefer.
+    [OverloadResolutionPriority(3)]
     public static StructuredDeferredTask<TSource, TDeferred1, TDeferred2> Let<TSource, TDeferred1, TDeferred2>(this StructuredDeferredTask<TSource, TDeferred1> source, Func<TSource, Task<TDeferred2>> func)
         => new StructuredDeferredTask<TSource, TDeferred1, TDeferred2>(source, CheckedChain(source, func));
 
     // Cancellation-aware deferred-source Let: extends the chain with a second deferred that is handed the
     // chain's token, so cancellation reaches the newly added stage while it runs.
-    [OverloadResolutionPriority(2)]
+    [OverloadResolutionPriority(-2)]
     public static StructuredDeferredTask<TSource, TDeferred1, TDeferred2> Let<TSource, TDeferred1, TDeferred2>(this StructuredDeferredTask<TSource, TDeferred1> source, Func<TSource, CancellationToken, Task<TDeferred2>> func)
         => new StructuredDeferredTask<TSource, TDeferred1, TDeferred2>(source, CheckedChain(source, func));
 
@@ -332,26 +343,26 @@ public static class StructuredConcurrency
     // async-let carries at most two deferred values (there is no three-deferred carrier and no four-arg
     // Await). A third Let would otherwise bind to the inherited two-deferred overload and silently drop a
     // deferred, so make it a loud compile error: Await the chain before adding another Let.
-    [OverloadResolutionPriority(3)]
+    [OverloadResolutionPriority(4)]
     [Obsolete("async-let carries at most two deferred values; Await the chain before adding another Let.", true)]
     public static StructuredDeferredTask<TSource, TDeferred1, TDeferred2> Let<TSource, TDeferred1, TDeferred2, TDeferred3>(this StructuredDeferredTask<TSource, TDeferred1, TDeferred2> source, Func<TSource, Task<TDeferred3>> func)
         => throw new NotSupportedException();
 
-    [OverloadResolutionPriority(3)]
+    [OverloadResolutionPriority(4)]
     [Obsolete("async-let carries at most two deferred values; Await the chain before adding another Let.", true)]
     public static StructuredDeferredTask<TSource, TDeferred1, TDeferred2> Let<TSource, TDeferred1, TDeferred2, TDeferred3>(this StructuredDeferredTask<TSource, TDeferred1, TDeferred2> source, Func<Task<TDeferred3>> func)
         => throw new NotSupportedException();
 
     // The cancellation-aware third Let must be a loud compile error too, otherwise it would bind to the
     // two-deferred token overload (via inheritance) and silently drop a deferred.
-    [OverloadResolutionPriority(3)]
+    [OverloadResolutionPriority(-1)]
     [Obsolete("async-let carries at most two deferred values; Await the chain before adding another Let.", true)]
     public static StructuredDeferredTask<TSource, TDeferred1, TDeferred2> Let<TSource, TDeferred1, TDeferred2, TDeferred3>(this StructuredDeferredTask<TSource, TDeferred1, TDeferred2> source, Func<TSource, CancellationToken, Task<TDeferred3>> func)
         => throw new NotSupportedException();
 
     // ...and likewise for a StructuredTask-returning factory, which would otherwise bind to the
     // two-deferred structured overload (via inheritance) and silently drop both deferreds.
-    [OverloadResolutionPriority(3)]
+    [OverloadResolutionPriority(4)]
     [Obsolete("async-let carries at most two deferred values; Await the chain before adding another Let.", true)]
     public static StructuredDeferredTask<TSource, TDeferred1, TDeferred2> Let<TSource, TDeferred1, TDeferred2, TDeferred3>(this StructuredDeferredTask<TSource, TDeferred1, TDeferred2> source, Func<TSource, StructuredTask<TDeferred3>> func)
         => throw new NotSupportedException();
