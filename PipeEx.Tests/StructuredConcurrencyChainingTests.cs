@@ -6,7 +6,7 @@ namespace PipeEx.Tests;
 // Characterization coverage for the StructuredTask chaining wrappers. The existing suite exercises
 // these paths only for cancellation (StructuredConcurrencyTests Test9-12) or not at all; these tests
 // pin success and fault-propagation behavior ahead of unifying the chaining core, including the
-// brand-new tuple -> StructuredTask helper (ChainTupleToStructured).
+// brand-new tuple -> StructuredTask helper (ChainStructuredToStructured).
 public class StructuredConcurrencyChainingTests
 {
     [Fact]

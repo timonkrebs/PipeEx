@@ -27,6 +27,35 @@ public class StructuredConcurrencyMemoryTests : StructuredConcurrencyTestBase
     }
 
     [Fact]
+    public async Task DisposedPipe_WithAReturnedPipeThatHasATokenFromOutside()
+    {
+        using var outside = new CancellationTokenSource();
+        await AssertLeavesNothingBehind(async () =>
+        {
+            using var pipe = Job().I((int _) => new StructuredTask<int>(Job(), outside.Token));
+            await pipe;
+        });
+    }
+
+    [Fact]
+    public async Task SharedPipe_WhenOthersContinueIt()
+    {
+        var shared = Pipe(Job());
+        await AssertLeavesNothingBehind(async () =>
+        {
+            using var outside = new CancellationTokenSource();
+            await shared.I(_ => new StructuredTask<int>(Job(), outside.Token));
+        });
+    }
+
+    [Fact]
+    public async Task LongPipe_WithManyReturnedPipes()
+    {
+        var pipe = Pipe(Job());
+        await AssertLeavesNothingBehind(async () => await (pipe = pipe.I(_ => Pipe(Job()))));
+    }
+
+    [Fact]
     public async Task LongPipe_WithManyLetValues()
     {
         static async Task<byte[]> LoadAsync()

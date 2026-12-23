@@ -270,6 +270,10 @@ x.Let(() => LoadAAsync(x))   // runs alongside FuncXAsync
 > This package is pre-release. A chain holds a `CancellationTokenSource`; dispose the final
 > `StructuredTask<T>` (for example with `using`) when you need deterministic cleanup. Await it first: a
 > pipe that is disposed while it is still running goes on to its end, but can no longer be cancelled.
+>
+> If you create a pipe with a token from outside, `new StructuredTask<T>(task, token)`, always dispose the
+> final pipe. Otherwise a part of it stays in memory for as long as the source of that token lives. If a
+> stage returns such a pipe, it is disposed together with the pipe around it.
 
 ## Planned Features
 

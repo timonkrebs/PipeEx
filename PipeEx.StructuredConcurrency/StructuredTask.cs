@@ -10,15 +10,48 @@ public abstract class StructuredTask
     // pipe does, see StructuredTask<T>.Completion.
     internal Task[] DeferredTasks { get; private protected set; } = [];
 
+    internal Disposal Disposal { get; }
+
     public CancellationTokenSource CancellationTokenSource { get; }
 
     public StructuredTask(CancellationTokenSource cancellationTokenSource, bool mustHandleDisposing = true)
     {
         MustHandleDisposing = mustHandleDisposing;
         CancellationTokenSource = cancellationTokenSource;
+        Disposal = new Disposal();
     }
 
-    public void Dispose() { if (MustHandleDisposing) CancellationTokenSource.Dispose(); }
+    // Continues previousTask: takes over its CancellationTokenSource, including the duty to dispose it, and
+    // the Let values that the pipe still has to wait for. Several pipes can continue the same one. Only the
+    // first of them takes over the Disposal too, so that a shared pipe does not collect what the others add.
+    private protected StructuredTask(StructuredTask previousTask)
+    {
+        CancellationTokenSource = previousTask.CancellationTokenSource;
+        DeferredTasks = previousTask.DeferredTasks;
+        Disposal = previousTask.MustHandleDisposing ? previousTask.Disposal : new Disposal();
+        previousTask.MustHandleDisposing = false;
+        MustHandleDisposing = true;
+    }
+
+    public void Dispose()
+    {
+        if (!MustHandleDisposing)
+            return;
+
+        Disposal.Run();
+        CancellationTokenSource.Dispose();
+    }
+
+    // Takes over a pipe that a stage of this one has returned, once it has ended. Nobody else can dispose it.
+    // This has to wait until this pipe is disposed, because the result can still use the token of the returned
+    // pipe, for example if it is a stream.
+    internal void TakeOver(StructuredTask returnedPipe)
+    {
+        // Let values that are still running, which is only possible after a failure, can add something later.
+        var hasRunningValues = returnedPipe.DeferredTasks.Any(task => !task.IsCompleted);
+        if (returnedPipe.MustHandleDisposing && (hasRunningValues || !returnedPipe.Disposal.IsEmpty))
+            Disposal.Add(returnedPipe.Disposal.Run);
+    }
 
     // Like a stage, a Let value ends as canceled if the pipe has been cancelled while it was running. A pipe can
     // live long and get many values, so it does not keep their results, or tasks that no longer matter.
@@ -32,25 +65,39 @@ public abstract class StructuredTask
     }
 }
 
+/// <summary>
+/// What has to be disposed together with a pipe. The source of a token from outside keeps a pipe that was created
+/// with it in memory until then. That can be the pipe itself, or one that a stage has returned.
+/// </summary>
+internal sealed class Disposal
+{
+    private readonly CancellationTokenSource disposed = new();
+
+    public bool IsEmpty { get; private set; } = true;
+
+    // If the pipe has already been disposed, this calls dispose right away.
+    public void Add(Action dispose)
+    {
+        IsEmpty = false;
+        disposed.Token.Register(dispose);
+    }
+
+    public void Run() => disposed.Cancel();
+}
+
 [AsyncMethodBuilder(typeof(AsyncStructuredTaskMethodBuilder<>))]
 public class StructuredTask<T> : StructuredTask, IDisposable
 {
     private Task<T>? completion;
 
-    // Continues previousTask: takes over its CancellationTokenSource, including the duty to dispose it, and
-    // the Let values that the pipe still has to wait for.
-    public StructuredTask(Task<T> task, StructuredTask previousTask)
-        : this(task, previousTask.CancellationTokenSource)
-    {
-        previousTask.MustHandleDisposing = false;
-        DeferredTasks = previousTask.DeferredTasks;
-    }
+    public StructuredTask(Task<T> task, StructuredTask previousTask) : base(previousTask) { Task = task; }
 
-    // Owns the linked source it creates: disposing the StructuredTask releases the registration the
-    // linked source holds on the external token. (With mustHandleDisposing: false nothing ever owned
-    // it, so that registration leaked for the external token's lifetime.)
     public StructuredTask(Task<T> task, CancellationToken cancellationToken)
-        : this(task, CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)) { }
+        : this(task, CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+    {
+        if (cancellationToken.CanBeCanceled)
+            Disposal.Add(CancellationTokenSource.Dispose);
+    }
 
     internal StructuredTask(Task<T> task) : this(task, new CancellationTokenSource()) { }
 

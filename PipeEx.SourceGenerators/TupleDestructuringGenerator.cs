@@ -138,7 +138,7 @@ public sealed class TupleDestructuringGenerator : IIncrementalGenerator
             sb.AppendLine("    }");
             sb.AppendLine();
             sb.AppendLine($"    public static StructuredTask<TResult> I<{ty}, TResult>(this Task<({ty})> s, Func<{ty}, StructuredTask<TResult>> func)");
-            sb.AppendLine($"        => ChainTupleToStructured(s, t => func({targ}), new CancellationTokenSource());");
+            sb.AppendLine($"        => ChainStructuredToStructured(new StructuredTask<({ty})>(s), t => func({targ}));");
             sb.AppendLine();
             sb.AppendLine($"    public static StructuredTask<TResult> I<{ty}, TResult>(this StructuredTask<({ty})> s, Func<{ty}, StructuredTask<TResult>> func)");
             sb.AppendLine("        // Shares the source's CancellationTokenSource (ownership transfer) so cancelling the returned");

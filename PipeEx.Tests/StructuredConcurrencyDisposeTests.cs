@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using PipeEx;
 using PipeEx.StructuredConcurrency;
 
@@ -165,6 +166,170 @@ public class StructuredConcurrencyDisposeTests : StructuredConcurrencyTestBase
             Assert.True(pipe.CancellationTokenSource.IsCancellationRequested);
             await interrupted.Task.WaitAsync(Timeout);
         }
+    }
+
+    // Every way for a stage to return a pipe.
+    private static StructuredTask<T>[] PipesAround<T>(Func<StructuredTask<T>> create) =>
+    [
+        Job().I((int _) => create()),
+        Pipe(Job()).I(_ => create()),
+        Task.FromResult((1, 2)).I((a, b) => create()),
+        Pipe(Task.FromResult((1, 2))).I((a, b) => create()),
+        1.Let(_ => create()).Await((_, value) => value),
+        1.Let(_ => 2.Let(_ => create())).Await((_, value) => value),
+        Pipe(Job()).Let(_ => create()).Await((_, value) => value),
+        1.Let(() => Job()).Let(_ => create()).Await((_, _, value) => value),
+        Job().I((int _) => Pipe(Job()).I(_ => create())).I(value => value),
+    ];
+
+    // The source of a token from outside keeps every pipe that was created with it in memory until that pipe
+    // is disposed. If a stage has returned the pipe, only the pipe around it can do that.
+    [Theory]
+    [InlineData(TaskStatus.RanToCompletion)]
+    [InlineData(TaskStatus.Faulted)]
+    [InlineData(TaskStatus.Canceled)]
+    public async Task Dispose_AlsoDisposesReturnedPipesWithATokenFromOutside(TaskStatus outcome)
+    {
+        using var outside = new CancellationTokenSource();
+        var source = NewSource();
+        var returned = new ConcurrentBag<StructuredTask<int>>();
+        var pipes = PipesAround(() => AddTo(returned, new StructuredTask<int>(source.Task, outside.Token)));
+        End(source, outcome);
+        await AssertAllEnd([.. pipes], outcome);
+        Assert.Equal(pipes.Length, returned.Count);
+        Assert.All(returned, pipe => Assert.False(IsDisposed(pipe)));
+
+        foreach (var pipe in pipes)
+            pipe.Dispose();
+
+        Assert.All(returned, pipe => Assert.True(IsDisposed(pipe)));
+    }
+
+    private static StructuredTask<int> AddTo(ConcurrentBag<StructuredTask<int>> pipes, StructuredTask<int> pipe)
+    {
+        pipes.Add(pipe);
+        return pipe;
+    }
+
+    private static bool IsDisposed(StructuredTask pipe)
+    {
+        try
+        {
+            _ = pipe.CancellationTokenSource.Token;
+            return false;
+        }
+        catch (ObjectDisposedException)
+        {
+            return true;
+        }
+    }
+
+    [Fact]
+    public async Task Dispose_LeavesPipesAloneThatOthersHaveReturnedOnTheSameSource()
+    {
+        using var outside = new CancellationTokenSource();
+        var source = Pipe(Job());
+        var sourceWithValue = 1.Let(() => Job());
+        StructuredTask<int>[] Build(ConcurrentBag<StructuredTask<int>> returned) =>
+        [
+            source.I(_ => AddTo(returned, new StructuredTask<int>(Job(), outside.Token))),
+            source.Let(_ => AddTo(returned, new StructuredTask<int>(Job(), outside.Token))).Await((_, value) => value),
+            sourceWithValue.Let(_ => AddTo(returned, new StructuredTask<int>(Job(), outside.Token))).Await((_, _, value) => value),
+        ];
+        ConcurrentBag<StructuredTask<int>> returned = [], returnedToOthers = [];
+        var others = Build(returnedToOthers);
+        var pipes = Build(returned);
+        await AssertAllEnd([.. others, .. pipes], TaskStatus.RanToCompletion);
+
+        foreach (var pipe in pipes)
+            pipe.Dispose();
+
+        Assert.All(returned, pipe => Assert.True(IsDisposed(pipe)));
+        Assert.All(returnedToOthers, pipe => Assert.False(IsDisposed(pipe)));
+    }
+
+    [Fact]
+    public async Task Dispose_AfterAReturnedPipeHasFailed_AlsoDisposesThePipeOfItsLetValue()
+    {
+        // The failure ends the returned pipe, although its Let value is still running.
+        using var outside = new CancellationTokenSource();
+        var source = NewSource();
+        var value = new StructuredTask<int>(source.Task, outside.Token);
+        var pipe = Job().I((int _) => 1.Let(_ => value).I((int _) => FailAsync()));
+        await AssertAllEnd([pipe], TaskStatus.Faulted);
+
+        pipe.Dispose();
+        source.SetResult(1);
+
+        for (var i = 0; i < 1000 && !IsDisposed(value); i++)
+            await Task.Delay(10);
+        Assert.True(IsDisposed(value));
+    }
+
+    [Fact]
+    public async Task ReturnedPipe_StaysLinkedToItsToken_UntilThePipeAroundItIsDisposed()
+    {
+        // The result can use the token even after the pipe has ended, for example a stream that is read later.
+        using var outside = new CancellationTokenSource();
+        var pipes = PipesAround(() => new StructuredTask<int>(Job(), outside.Token).I((_, ct) => Task.FromResult(ct)));
+        var tokens = await Task.WhenAll(pipes.Select(pipe => (Task<CancellationToken>)pipe)).WaitAsync(Timeout);
+
+        outside.Cancel();
+
+        Assert.All(tokens, token => Assert.True(token.IsCancellationRequested));
+    }
+
+    [Fact]
+    public async Task Dispose_WhileAReturnedPipeIsRunning_DisposesItAtItsEnd()
+    {
+        using var outside = new CancellationTokenSource();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        StructuredTask<int>? returned = null;
+        var pipe = Job().I((int _) => returned = new StructuredTask<int>(Job(), outside.Token).I(async (v, ct) =>
+        {
+            started.SetResult();
+            await Task.Delay(System.Threading.Timeout.Infinite, ct);
+            return v;
+        }));
+        await started.Task.WaitAsync(Timeout);
+
+        // The token from outside is the only way left to stop the job.
+        pipe.Dispose();
+        outside.Cancel();
+
+        await AssertAllEnd([pipe], TaskStatus.Canceled);
+        Assert.True(IsDisposed(returned!));
+    }
+
+    // Only a pipe with a token from outside has to be disposed. Others can be shared.
+    [Fact]
+    public async Task Dispose_LeavesReturnedPipesWithoutATokenFromOutsideAlone()
+    {
+        var shared = Pipe(Job());
+
+        for (var i = 0; i < 2; i++)
+        {
+            var pipes = PipesAround(() => shared.I(v => v + 1));
+            await AssertAllEnd([.. pipes], TaskStatus.RanToCompletion);
+            foreach (var pipe in pipes)
+                pipe.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task Dispose_LeavesAReturnedPipeThatAnotherPipeHasTakenOverAlone()
+    {
+        using var outside = new CancellationTokenSource();
+        var returned = new StructuredTask<int>(Job(), outside.Token);
+        using var owner = returned.I(v => v + 1);
+        var pipes = PipesAround(() => returned);
+        await AssertAllEnd([.. pipes], TaskStatus.RanToCompletion);
+
+        foreach (var pipe in pipes)
+            pipe.Dispose();
+        outside.Cancel();
+
+        Assert.True(owner.CancellationTokenSource.Token.IsCancellationRequested);
     }
 
     // Nothing is disposed here, but Cancel can also fail because of what others have registered on the token.
