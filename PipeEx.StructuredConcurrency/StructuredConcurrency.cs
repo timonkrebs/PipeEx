@@ -102,7 +102,7 @@ public static partial class StructuredConcurrency
     /// await: <paramref name="task"/> can be a job that has just been started, and throwing there would end
     /// the chain while that job is still running.
     /// </summary>
-    private static async Task<T> CheckedAwait<T>(this Task<T> task, CancellationToken ct)
+    internal static async Task<T> CheckedAwait<T>(this Task<T> task, CancellationToken ct)
     {
         var result = await task.ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
@@ -121,14 +121,6 @@ public static partial class StructuredConcurrency
             await task.ConfigureAwait(false);
         return result;
     }
-
-    /// <summary>
-    /// Attaches a continuation that reads (and thereby observes) the task's exception, so a deferred
-    /// result abandoned by an earlier failure cannot raise <see cref="TaskScheduler.UnobservedTaskException"/>.
-    /// </summary>
-    private static void Observe(Task task) =>
-        _ = task.ContinueWith(static t => _ = t.Exception, CancellationToken.None,
-            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
 
     /// <summary>
     /// Awaits <paramref name="source"/> and applies <paramref name="map"/>, observing the source's
@@ -286,18 +278,15 @@ public static partial class StructuredConcurrency
     /// Used by the scalar and generated tuple <c>StructuredTask -&gt; StructuredTask</c> <c>I</c> overloads.
     /// </summary>
     private static StructuredTask<TResult> ChainStructuredToStructured<TSource, TResult>(StructuredTask<TSource> source, Func<TSource, StructuredTask<TResult>> func)
-    {
-        var cts = source.CancellationTokenSource;
-        var result = new StructuredTask<TResult>(ChainInnerStructured(source.Task, func, cts), cts);
-        source.MustHandleDisposing = false;
-        return result;
-    }
+        => new StructuredTask<TResult>(ChainInnerStructured(source.Task, func, source.CancellationTokenSource), source);
 
+    // A value that Let starts belongs to the pipe from then on. Await joins it. Without an Await, later stages
+    // do not wait for it, but the pipe ends only when the value is there, and fails if it fails.
     public static StructuredDeferredTask<TSource, TDeferred> Let<TSource, TDeferred>(this TSource source, Func<Task<TDeferred>> func) =>
-        new StructuredDeferredTask<TSource, TDeferred>(Completed(source), func());
+        new StructuredDeferredTask<TSource, TDeferred>(Completed(source), func(), new CancellationTokenSource());
 
     public static StructuredDeferredTask<TSource, TDeferred> Let<TSource, TDeferred>(this TSource source, Func<TSource, Task<TDeferred>> func) =>
-        new StructuredDeferredTask<TSource, TDeferred>(Completed(source), func(source));
+        new StructuredDeferredTask<TSource, TDeferred>(Completed(source), func(source), new CancellationTokenSource());
 
     // Cancellation-aware value-source Let: hand the carried token to the deferred work so cancelling the
     // chain interrupts it in flight. Unlike the token-free overload above — whose fresh
@@ -331,8 +320,12 @@ public static partial class StructuredConcurrency
     public static StructuredDeferredTask<TSource, TDeferred> Let<TSource, TDeferred>(this StructuredTask<TSource> source, Func<TSource, CancellationToken, Task<TDeferred>> func)
         => new StructuredDeferredTask<TSource, TDeferred>(source, CheckedChain(source, func));
 
-    public static StructuredDeferredTask<TSource, TDeferred> Let<TSource, TDeferred>(this StructuredTask<TSource> source, Func<Task<TDeferred>> func) => 
-        new StructuredDeferredTask<TSource, TDeferred>(source, func());
+    // The job starts right away, so check first: on a cancelled pipe, nothing would wait for it.
+    public static StructuredDeferredTask<TSource, TDeferred> Let<TSource, TDeferred>(this StructuredTask<TSource> source, Func<Task<TDeferred>> func)
+    {
+        source.CancellationTokenSource.Token.ThrowIfCancellationRequested();
+        return new StructuredDeferredTask<TSource, TDeferred>(source, func());
+    }
 
     // Prioritised above the StructuredTask-source Let (which carries OverloadResolutionPriority(1) and
     // matches a StructuredDeferredTask via inheritance) so that chaining a source-arg Let onto a deferred
@@ -349,9 +342,9 @@ public static partial class StructuredConcurrency
         => new StructuredDeferredTask<TSource, TDeferred1, TDeferred2>(source, CheckedChain(source, func));
 
     // A StructuredTask-returning factory chained onto a deferred task must also keep the earlier
-    // deferred: without this overload it binds the StructuredTask-source Let via inheritance and the
-    // earlier deferred is silently dropped (never awaited). Mirrors the Task-returning deferred-source
-    // overload above; the chain's CancellationTokenSource is shared through the two-deferred carrier.
+    // deferred: without this overload it binds the StructuredTask-source Let via inheritance and Await
+    // can no longer join the earlier deferred. Mirrors the Task-returning deferred-source overload
+    // above; the chain's CancellationTokenSource is shared through the two-deferred carrier.
     [OverloadResolutionPriority(2)]
     public static StructuredDeferredTask<TSource, TDeferred1, TDeferred2> Let<TSource, TDeferred1, TDeferred2>(this StructuredDeferredTask<TSource, TDeferred1> source, Func<TSource, StructuredTask<TDeferred2>> func)
     {
@@ -360,8 +353,11 @@ public static partial class StructuredConcurrency
         return new StructuredDeferredTask<TSource, TDeferred1, TDeferred2>(source, ChainInnerStructured(source.Task, func, cts, deferStart: true));
     }
 
-    public static StructuredDeferredTask<TSource, TDeferred1, TDeferred2> Let<TSource, TDeferred1, TDeferred2>(this StructuredDeferredTask<TSource, TDeferred1> source, Func<Task<TDeferred2>> func) =>
-        new StructuredDeferredTask<TSource, TDeferred1, TDeferred2>(source, func());
+    public static StructuredDeferredTask<TSource, TDeferred1, TDeferred2> Let<TSource, TDeferred1, TDeferred2>(this StructuredDeferredTask<TSource, TDeferred1> source, Func<Task<TDeferred2>> func)
+    {
+        source.CancellationTokenSource.Token.ThrowIfCancellationRequested();
+        return new StructuredDeferredTask<TSource, TDeferred1, TDeferred2>(source, func());
+    }
 
     // async-let carries at most two deferred values (there is no three-deferred carrier and no four-arg
     // Await). A third Let would otherwise bind to the inherited two-deferred overload and silently drop a
@@ -409,9 +405,7 @@ public static partial class StructuredConcurrency
         // upstream stages (see ChainStructuredToStructured).
         var cts = source.CancellationTokenSource;
         cts.Token.ThrowIfCancellationRequested();
-        var result = new StructuredDeferredTask<TSource, TDeferred>(source.Task, ChainInnerStructured(source.Task, func, cts, deferStart: true), cts);
-        source.MustHandleDisposing = false;
-        return result;
+        return new StructuredDeferredTask<TSource, TDeferred>(source, ChainInnerStructured(source.Task, func, cts, deferStart: true));
     }
 
     // The deferred value of the returned chain is the result. Await also waits for the chain's own source, so
@@ -431,27 +425,14 @@ public static partial class StructuredConcurrency
     {
         var ct = source.CancellationTokenSource.Token;
         ct.ThrowIfCancellationRequested();
-        var impl = async () =>
-        {
-            try
-            {
-                var s = await source.Task.CheckedAwait(ct).ConfigureAwait(false);
-                var d = await source.deferredTask1.CheckedAwait(ct).ConfigureAwait(false);
-                return await Completed(func(s, d)).CheckedAwait(ct).ConfigureAwait(false);
-            }
-            catch
-            {
-                // The first failure (or cancellation) propagates, but a deferred result this projection
-                // never reached must still be observed so its fault cannot surface as an
-                // UnobservedTaskException. Observing an already-consumed task is a no-op.
-                Observe(source.deferredTask1);
-                throw;
-            }
-        };
+        return new StructuredDeferredTask<TResult, TDeferredSource>(Run(), source, source.deferredTask1);
 
-        var result = new StructuredDeferredTask<TResult, TDeferredSource>(impl(), source.deferredTask1, source.CancellationTokenSource);
-        source.MustHandleDisposing = false;
-        return result;
+        async Task<TResult> Run()
+        {
+            var s = await source.Task.CheckedAwait(ct).ConfigureAwait(false);
+            var d = await source.deferredTask1.CheckedAwait(ct).ConfigureAwait(false);
+            return await Completed(func(s, d)).CheckedAwait(ct).ConfigureAwait(false);
+        }
     }
 
     /// <summary>
@@ -472,33 +453,20 @@ public static partial class StructuredConcurrency
     {
         var ct = source.CancellationTokenSource.Token;
         ct.ThrowIfCancellationRequested();
-        var impl = async () =>
-        {
-            try
-            {
-                var s = await source.Task.CheckedAwait(ct).ConfigureAwait(false);
-                var d1 = await source.deferredTask1.CheckedAwait(ct).ConfigureAwait(false);
-                var d2 = await source.deferredTask2.CheckedAwait(ct).ConfigureAwait(false);
-                return await Completed(func(s, d1, d2)).CheckedAwait(ct).ConfigureAwait(false);
-            }
-            catch
-            {
-                // See the two-argument Await: deferred results the projection never reached must still
-                // be observed so their faults cannot surface as UnobservedTaskException.
-                Observe(source.deferredTask1);
-                Observe(source.deferredTask2);
-                throw;
-            }
-        };
+        return new StructuredDeferredTask<TResult, TDeferredSource1, TDeferredSource2>(Run(), source, source.deferredTask1, source.deferredTask2);
 
-        var result = new StructuredDeferredTask<TResult, TDeferredSource1, TDeferredSource2>(impl(), source.deferredTask1, source.deferredTask2, source.CancellationTokenSource);
-        source.MustHandleDisposing = false;
-        return result;
+        async Task<TResult> Run()
+        {
+            var s = await source.Task.CheckedAwait(ct).ConfigureAwait(false);
+            var d1 = await source.deferredTask1.CheckedAwait(ct).ConfigureAwait(false);
+            var d2 = await source.deferredTask2.CheckedAwait(ct).ConfigureAwait(false);
+            return await Completed(func(s, d1, d2)).CheckedAwait(ct).ConfigureAwait(false);
+        }
     }
 
     // A two-argument projection on a two-deferred chain would bind the inherited two-argument Await and
-    // silently orphan the second deferred (never awaited, its fault unobserved), so make it a loud
-    // compile error: use the three-argument projection and discard what you do not need.
+    // silently leave out the second deferred, so make it a loud compile error: use the three-argument
+    // projection and discard what you do not need.
     [OverloadResolutionPriority(2)]
     [Obsolete("this chain carries two deferred values; use the three-argument Await projection and discard any value you do not need.", true)]
     public static StructuredDeferredTask<TResult, TDeferredSource1> Await<TSource, TDeferredSource1, TDeferredSource2, TResult>(this StructuredDeferredTask<TSource, TDeferredSource1, TDeferredSource2> source, Func<TSource, TDeferredSource1, TResult> func)

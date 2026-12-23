@@ -258,6 +258,15 @@ x.Let(() => LoadAAsync(x))
  .Await((source, _, b) => source + b);   // LoadAAsync's result is awaited but not used here
 ```
 
+A pipe also waits for a `Let` value that no `Await` joins. The stages after the `Let` run alongside it, but
+the pipe ends only when the value is there, and fails if it fails. As with `Await`, the first failure of a
+stage ends the pipe right away.
+
+```csharp
+x.Let(() => LoadAAsync(x))   // runs alongside FuncXAsync
+ .I(FuncXAsync);             // the pipe ends when both have finished
+```
+
 > This package is pre-release. A chain holds a `CancellationTokenSource`; dispose the final
 > `StructuredTask<T>` (for example with `using`) when you need deterministic cleanup.
 

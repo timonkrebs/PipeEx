@@ -6,6 +6,10 @@ public abstract class StructuredTask
 {
     internal bool MustHandleDisposing { get; set; }
 
+    // The values that Let has started in this pipe. Later stages do not wait for them, but the end of the
+    // pipe does, see StructuredTask<T>.Completion.
+    internal Task[] DeferredTasks { get; private protected set; } = [];
+
     public CancellationTokenSource CancellationTokenSource { get; }
 
     public StructuredTask(CancellationTokenSource cancellationTokenSource, bool mustHandleDisposing = true)
@@ -15,13 +19,29 @@ public abstract class StructuredTask
     }
 
     public void Dispose() { if (MustHandleDisposing) CancellationTokenSource.Dispose(); }
+
+    // Like a stage, a Let value ends as canceled if the pipe has been cancelled while it was running.
+    private protected Task<TDeferred> AddDeferred<TDeferred>(Task<TDeferred> deferredTask)
+    {
+        var checkedTask = deferredTask.CheckedAwait(CancellationTokenSource.Token);
+        DeferredTasks = [.. DeferredTasks, checkedTask];
+        return checkedTask;
+    }
 }
 
 [AsyncMethodBuilder(typeof(AsyncStructuredTaskMethodBuilder<>))]
 public class StructuredTask<T> : StructuredTask, IDisposable
 {
+    private Task<T>? completion;
+
+    // Continues previousTask: takes over its CancellationTokenSource, including the duty to dispose it, and
+    // the Let values that the pipe still has to wait for.
     public StructuredTask(Task<T> task, StructuredTask previousTask)
-        : this(task, previousTask.CancellationTokenSource) { previousTask.MustHandleDisposing = false; }
+        : this(task, previousTask.CancellationTokenSource)
+    {
+        previousTask.MustHandleDisposing = false;
+        DeferredTasks = previousTask.DeferredTasks;
+    }
 
     // Owns the linked source it creates: disposing the StructuredTask releases the registration the
     // linked source holds on the external token. (With mustHandleDisposing: false nothing ever owned
@@ -34,17 +54,43 @@ public class StructuredTask<T> : StructuredTask, IDisposable
     internal StructuredTask(Task<T> task, CancellationTokenSource cancellationTokenSource, bool mustHandleDisposing = true) 
         : base(cancellationTokenSource, mustHandleDisposing) { Task = task; }
 
+    // The result of this stage alone. The next stage builds on it, so it runs alongside open Let values.
     internal Task<T> Task { get; }
 
-    public TaskAwaiter<T> GetAwaiter() => Task.GetAwaiter();
+    // The end of the pipe, which is what callers await: the result, but only once every Let value is there
+    // too. Otherwise a value that no Await joins could be left running, and its failure would get lost.
+    // Created on demand, because only the last stage of a pipe needs it.
+    private Task<T> Completion => completion ??= DeferredTasks.Length == 0 ? Task : AwaitDeferredTasks();
+
+    private async Task<T> AwaitDeferredTasks()
+    {
+        try
+        {
+            var result = await Task.ConfigureAwait(false);
+            foreach (var deferredTask in DeferredTasks)
+                await deferredTask.ConfigureAwait(false);
+            return result;
+        }
+        catch
+        {
+            // The first failure (or cancellation) ends the pipe. Reading the exceptions of the values it did
+            // not get to keeps their failures from surfacing as an UnobservedTaskException.
+            foreach (var deferredTask in DeferredTasks)
+                _ = deferredTask.ContinueWith(static t => _ = t.Exception, CancellationToken.None,
+                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            throw;
+        }
+    }
+
+    public TaskAwaiter<T> GetAwaiter() => Completion.GetAwaiter();
 
     /// <summary>
     /// Configures how awaits on this task are performed, delegating to the underlying <see cref="System.Threading.Tasks.Task{T}"/>.
     /// </summary>
     /// <param name="continueOnCapturedContext">true to attempt to marshal the continuation back to the original context captured; otherwise, false.</param>
-    public ConfiguredTaskAwaitable<T> ConfigureAwait(bool continueOnCapturedContext) => Task.ConfigureAwait(continueOnCapturedContext);
+    public ConfiguredTaskAwaitable<T> ConfigureAwait(bool continueOnCapturedContext) => Completion.ConfigureAwait(continueOnCapturedContext);
 
-    public static implicit operator Task<T>(StructuredTask<T> structuredTask) => structuredTask.Task;
+    public static implicit operator Task<T>(StructuredTask<T> structuredTask) => structuredTask.Completion;
 
     // The I overloads for a pipe are members too, because C# only considers extension methods when no member
     // fits. With the extension methods alone, a stage that ignores its value, e.g. pipe.I(_ => NotifyAsync()),
@@ -64,30 +110,30 @@ public class StructuredDeferredTask<T, TDeferred> : StructuredTask<T>
 {
     internal Task<TDeferred> deferredTask1;
 
-    internal StructuredDeferredTask(Task<T> task, Task<TDeferred> deferredTask)
-        : this(task, deferredTask, new CancellationTokenSource()) { }
+    // Let on a value: starts a pipe.
+    internal StructuredDeferredTask(Task<T> task, Task<TDeferred> deferredTask, CancellationTokenSource cancellationTokenSource)
+        : base(task, cancellationTokenSource) { deferredTask1 = AddDeferred(deferredTask); }
 
-    internal StructuredDeferredTask(StructuredTask<T> task, Task<TDeferred> deferredTask)
-        : this(task, deferredTask, task.CancellationTokenSource) { task.MustHandleDisposing = false; }
+    // Let on a pipe: adds a value to it.
+    internal StructuredDeferredTask(StructuredTask<T> source, Task<TDeferred> deferredTask)
+        : base(source.Task, source) { deferredTask1 = AddDeferred(deferredTask); }
 
-    internal StructuredDeferredTask(Task<T> task, Task<TDeferred> deferredTask1, CancellationTokenSource cancellationTokenSource)
-        : base(task, cancellationTokenSource) { this.deferredTask1 = deferredTask1; }
+    // Await: a new result for the same pipe, which already has the value.
+    internal StructuredDeferredTask(Task<T> task, StructuredTask previousTask, Task<TDeferred> deferredTask1)
+        : base(task, previousTask) { this.deferredTask1 = deferredTask1; }
 }
 
 public class StructuredDeferredTask<T, TDeferred1, TDeferred2> : StructuredDeferredTask<T, TDeferred1>
 {
     internal Task<TDeferred2> deferredTask2;
 
-    internal StructuredDeferredTask(Task<T> task, Task<TDeferred1> deferredTask1, Task<TDeferred2> deferredTask2)
-        : this(task, deferredTask1, deferredTask2, new CancellationTokenSource()) { }
+    // Let on a chain that has one value: adds the second one.
+    internal StructuredDeferredTask(StructuredDeferredTask<T, TDeferred1> source, Task<TDeferred2> deferredTask)
+        : base(source.Task, source, source.deferredTask1) { deferredTask2 = AddDeferred(deferredTask); }
 
-    internal StructuredDeferredTask(Task<T> task, Task<TDeferred1> deferredTask1, Task<TDeferred2> deferredTask2, CancellationTokenSource cancellationTokenSource)
-        : base(task, deferredTask1, cancellationTokenSource) { this.deferredTask2 = deferredTask2; }
-
-    // Extends an existing two-element deferred chain, reusing the source's CancellationTokenSource (with
-    // ownership transfer) so cancellation continues to flow through the newly added stage.
-    internal StructuredDeferredTask(StructuredDeferredTask<T, TDeferred1> source, Task<TDeferred2> deferredTask2)
-        : this(source.Task, source.deferredTask1, deferredTask2, source.CancellationTokenSource) { source.MustHandleDisposing = false; }
+    // Await: a new result for the same pipe, which already has both values.
+    internal StructuredDeferredTask(Task<T> task, StructuredTask previousTask, Task<TDeferred1> deferredTask1, Task<TDeferred2> deferredTask2)
+        : base(task, previousTask, deferredTask1) { this.deferredTask2 = deferredTask2; }
 }
 
 /// <summary>
