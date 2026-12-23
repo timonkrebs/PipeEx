@@ -342,9 +342,15 @@ public class StructuredConcurrencyDisposeTests : StructuredConcurrencyTestBase
     // disposing go through all of them. If that overflows the stack, the whole test run crashes.
     private static StructuredTask<int> Nest(int depth, Func<StructuredTask<int>> innermost)
     {
-        static async Task<int> CheckAsync() { await Task.Yield(); return 1; }
+        if (depth == 0)
+            return innermost();
 
-        return depth == 0 ? innermost() : CheckAsync().I((int _) => Nest(depth - 1, innermost));
+        // The source ends after the pipe has been created. Otherwise, this method could call itself directly
+        // for every level, and overflow the stack on its own.
+        var source = NewSource();
+        var pipe = source.Task.I((int _) => Nest(depth - 1, innermost));
+        source.SetResult(1);
+        return pipe;
     }
 
     private static Task RunWithAlmostFullStack(Action action)
