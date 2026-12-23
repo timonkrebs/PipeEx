@@ -1,0 +1,194 @@
+using PipeEx;
+using PipeEx.StructuredConcurrency;
+
+// Outside the PipeEx namespace on purpose, like the code that uses the packages
+// (see StructuredConcurrencyOverloadResolutionTests).
+namespace Consumer.Tests;
+
+// A stage must not start before the one before it has finished, and it must not be left running, or its
+// failure gets lost. A function that ignores its value is the difficult case: it fits the task just as well
+// as the result of the task, and with both packages imported it fits the I of PipeEx too.
+public class StructuredConcurrencyAwaitedStagesTests
+{
+    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
+
+    private static StructuredTask<T> Pipe<T>(Task<T> source) => new(source, CancellationToken.None);
+
+    private static async Task<int> FailAsync()
+    {
+        await Task.Yield();
+        throw new InvalidOperationException("boom");
+    }
+
+    // One stage for each kind of function. All of them ignore their value.
+    private static Task[] NextStages(StructuredTask<int> pipe, Action started) =>
+    [
+        pipe.I(_ => { started(); return 0; }),
+        pipe.I(_ => { started(); return Task.CompletedTask; }),
+        pipe.I(_ => { started(); return Task.FromResult(0); }),
+        pipe.I(async _ => { started(); await Task.Yield(); return 0; }),
+        pipe.I(_ => { started(); return Pipe(Task.FromResult(0)); }),
+    ];
+
+    // The same for the type that Let and Await return. The declared type matters: without the I members,
+    // these calls would compile, but use the I of PipeEx.
+    private static Task[] NextStages(StructuredDeferredTask<int, int> chain, Action started) =>
+    [
+        chain.I(_ => { started(); return 0; }),
+        chain.I(_ => { started(); return Task.CompletedTask; }),
+        chain.I(_ => { started(); return Task.FromResult(0); }),
+        chain.I(async _ => { started(); await Task.Yield(); return 0; }),
+        chain.I(_ => { started(); return Pipe(Task.FromResult(0)); }),
+    ];
+
+    [Fact]
+    public async Task I_StageIgnoringItsValue_WaitsForTheStageBefore()
+    {
+        var gate = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = 0;
+        void Started() => Interlocked.Increment(ref started);
+
+        Task[] stages =
+        [
+            .. NextStages(Pipe(gate.Task), Started),
+            .. NextStages(Pipe(gate.Task).Let(() => Task.FromResult(1)).Await((a, b) => a + b), Started),
+        ];
+
+        Assert.Equal(0, started);
+        gate.SetResult(5);
+        await Task.WhenAll(stages).WaitAsync(Timeout);
+        Assert.Equal(stages.Length, started);
+    }
+
+    [Fact]
+    public async Task I_StageIgnoringItsValue_PropagatesTheFailureBefore()
+    {
+        var started = 0;
+        void Started() => Interlocked.Increment(ref started);
+
+        Task[] stages =
+        [
+            .. NextStages(Pipe(FailAsync()), Started),
+            .. NextStages(1.Let(() => FailAsync()).Await((a, b) => a + b), Started),
+        ];
+
+        foreach (var stage in stages)
+            await Assert.ThrowsAsync<InvalidOperationException>(() => stage.WaitAsync(Timeout));
+        Assert.Equal(0, started);
+    }
+
+    [Fact]
+    public async Task I_StageTakingAnything_GetsTheValueAndNotThePipe()
+    {
+        static string Describe(object value) => $"{value}";
+        static Task<string> DescribeAsync(object value) => Task.FromResult($"{value}");
+
+        var pipe = Pipe(Task.FromResult(5));
+        Assert.Equal("5", await pipe.I(v => Describe(v)));
+        Assert.Equal("5", await pipe.I(v => DescribeAsync(v)));
+
+        var chain = 2.Let(() => Task.FromResult(3)).Await((a, b) => a + b);
+        Assert.Equal("5", await chain.I(v => Describe(v)));
+        Assert.Equal("5", await chain.I(v => DescribeAsync(v)));
+    }
+
+    [Fact]
+    public async Task I_AsyncStageIgnoringItsValue_WaitsForTheTask()
+    {
+        var gate = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = false;
+
+        Task stage = gate.Task.I(async _ => { started = true; await Task.Yield(); return 0; });
+        Task afterFailure = FailAsync().I(async _ => { await Task.Yield(); return 0; });
+
+        Assert.False(started);
+        gate.SetResult(5);
+        await stage.WaitAsync(Timeout);
+        Assert.True(started);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => afterFailure.WaitAsync(Timeout));
+    }
+
+    [Fact]
+    public async Task I_StageTakingTheTaskItself_GetsItWithoutWaiting()
+    {
+        // For example to add a timeout. The source never finishes, so waiting for it first would hang.
+        var never = new TaskCompletionSource<int>().Task;
+        var fallback = Task.FromResult(-1);
+
+        Task<Task<int>> fromTask = never.I(t => Task.WhenAny(t, fallback));
+        Task<Task<int>> fromPipe = Pipe(never).I(p => Task.WhenAny(p, fallback));
+
+        Assert.Same(fallback, await fromTask.WaitAsync(Timeout));
+        Assert.Same(fallback, await fromPipe.WaitAsync(Timeout));
+    }
+
+    [Fact]
+    public async Task StageReturningAPlainTask_EndsAndFailsWithThatTask()
+    {
+        var work = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task Work(int value) => work.Task;
+
+        Task[] stages =
+        [
+            Task.FromResult(1).I(v => Work(v)),
+            Pipe(Task.FromResult(1)).I(v => Work(v)),
+            Task.FromResult((1, 2)).I((a, b) => Work(a + b)),
+            Pipe(Task.FromResult((1, 2))).I((a, b) => Work(a + b)),
+            1.Let(() => Task.FromResult(2)).Await((a, b) => Work(a + b)),
+            1.Let(() => Task.FromResult(2)).Let(() => Task.FromResult(3)).Await((a, b, c) => Work(a + b + c)),
+        ];
+
+        Assert.All(stages, stage => Assert.False(stage.IsCompleted));
+        work.SetException(new InvalidOperationException("boom"));
+        foreach (var stage in stages)
+            await Assert.ThrowsAsync<InvalidOperationException>(() => stage.WaitAsync(Timeout));
+    }
+
+    [Fact]
+    public async Task Let_OnATask_AwaitPropagatesTheFailureOfThatTask()
+    {
+        static Task<int> Job() => Task.FromResult(1);
+
+        // The projections ignore the source, so only Await itself can notice that it failed.
+        Task[] chains =
+        [
+            FailAsync().Let(() => Job()).Await((_, a) => a),
+            FailAsync().Let(_ => Job()).Await((_, a) => a),
+            FailAsync().Let(_ => Pipe(Job())).Await((_, a) => a),
+            FailAsync().Let((_, ct) => Job().WaitAsync(ct)).Await((_, a) => a),
+            FailAsync().Let(() => Job()).Let(() => Job()).Await((_, a, b) => a + b),
+        ];
+
+        foreach (var chain in chains)
+            await Assert.ThrowsAsync<InvalidOperationException>(() => chain.WaitAsync(Timeout));
+    }
+
+    [Fact]
+    public async Task Let_ReturningAChain_YieldsItsDeferredValueAndPropagatesEveryFailure()
+    {
+        Assert.Equal(99, await 1.Let(_ => 2.Let(() => Task.FromResult(99))).Await((_, d) => d));
+
+        Task failingSource = 1.Let(_ => Pipe(FailAsync()).Let(() => Task.FromResult(99))).Await((_, d) => d);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => failingSource.WaitAsync(Timeout));
+
+        // Joined only after it has failed: this must still report the failure and not a cancellation.
+        var failingDeferred = 1.Let(_ => 2.Let(() => Task.FromException<int>(new InvalidOperationException("boom"))));
+        await Task.Delay(50);
+        Task joined = failingDeferred.Await((_, d) => d);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => joined.WaitAsync(Timeout));
+    }
+
+    [Fact]
+    public async Task Cancel_WhileAStageIsStarting_StillWaitsForThatStage()
+    {
+        var running = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var first = Pipe(Task.FromResult(1));
+
+        // Cancels the pipe when the stage has been called, but its task is not awaited yet.
+        Task<int> chain = first.I(_ => { first.CancellationTokenSource.Cancel(); return running.Task; });
+
+        Assert.False(chain.IsCompleted);
+        running.SetResult(2);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => chain.WaitAsync(Timeout));
+    }
+}

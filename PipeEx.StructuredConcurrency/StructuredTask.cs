@@ -45,6 +45,19 @@ public class StructuredTask<T> : StructuredTask, IDisposable
     public ConfiguredTaskAwaitable<T> ConfigureAwait(bool continueOnCapturedContext) => Task.ConfigureAwait(continueOnCapturedContext);
 
     public static implicit operator Task<T>(StructuredTask<T> structuredTask) => structuredTask.Task;
+
+    // The I overloads for a pipe are members too, because C# only considers extension methods when no member
+    // fits. With the extension methods alone, a stage that ignores its value, e.g. pipe.I(_ => NotifyAsync()),
+    // also fits the I of the PipeEx package, which would start it without waiting for this pipe.
+
+    /// <summary>Applies <paramref name="func"/> to the result of this pipe as its next stage.</summary>
+    public StructuredTask<TResult> I<TResult>(Func<T, TResult> func) => StructuredConcurrency.I(this, func);
+
+    /// <inheritdoc cref="I{TResult}(Func{T, TResult})"/>
+    public StructuredTask<TResult> I<TResult>(Func<T, Task<TResult>> func) => StructuredConcurrency.I(this, func);
+
+    /// <inheritdoc cref="I{TResult}(Func{T, TResult})"/>
+    public StructuredTask<TResult> I<TResult>(Func<T, StructuredTask<TResult>> func) => StructuredConcurrency.I(this, func);
 }
 
 public class StructuredDeferredTask<T, TDeferred> : StructuredTask<T>

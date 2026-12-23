@@ -192,6 +192,16 @@ public Task<int> Calc(int x) => x.I(FuncXAsync)
                                  .I(FuncYAsync);
 ```
 
+Every stage waits for the one before it, even if it ignores its value. A function that returns a plain
+`Task` is awaited too, so its failure is not lost. A `ValueTask` is not: write `async v => await …` for it.
+
+If the source is a `Task<T>` and `PipeEx` is imported too, C# cannot tell whether `_ => NotifyAsync()` is
+meant for the task or for its result, and reports an ambiguous call. Give the parameter its type there:
+
+```csharp
+LoadAsync(id).I((int _) => NotifyAsync());   // waits for LoadAsync first
+```
+
 Keep the `StructuredTask<T>` instead of awaiting it immediately and you can cancel the whole
 pipeline from the outside through its `CancellationTokenSource`:
 
