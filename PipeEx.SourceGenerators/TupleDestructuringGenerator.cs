@@ -77,118 +77,30 @@ public sealed class TupleDestructuringGenerator : IIncrementalGenerator
         for (var arity = MinArity; arity <= MaxArity; arity++)
         {
             var ty = TypeParams(arity);
-            var tv = Items(arity, "source");
-            var targ = Items(arity, "t");
+            var items = Items(arity, "t");
 
-            sb.AppendLine();
-            sb.AppendLine($"    public static async StructuredTask<TResult> I<{ty}, TResult>(this ({ty}) source, Func<{ty}, Task<TResult>> func)");
-            sb.AppendLine("    {");
-            sb.AppendLine($"        return await func({tv}).ConfigureAwait(false);");
-            sb.AppendLine("    }");
-            sb.AppendLine();
-            sb.AppendLine($"    public static StructuredTask<TResult> I<{ty}, TResult>(this ({ty}) source, Func<{ty}, StructuredTask<TResult>> func)");
-            sb.AppendLine("    {");
-            sb.AppendLine("        // source is a value, so func runs eagerly with nothing to await first; return its handle");
-            sb.AppendLine("        // directly, matching the single-source value -> StructuredTask overload.");
-            sb.AppendLine($"        return func({tv});");
-            sb.AppendLine("    }");
-            sb.AppendLine();
-            sb.AppendLine($"    public static async StructuredTask<TResult> I<{ty}, TResult>(this Task<({ty})> s, Func<{ty}, TResult> func)");
-            sb.AppendLine("    {");
-            sb.AppendLine("        var source = await s.ConfigureAwait(false);");
-            sb.AppendLine($"        return await Completed(func({tv})).ConfigureAwait(false);");
-            sb.AppendLine("    }");
-            sb.AppendLine();
-            sb.AppendLine($"    public static StructuredTask<TResult> I<{ty}, TResult>(this StructuredTask<({ty})> s, Func<{ty}, TResult> func)");
-            sb.AppendLine("    {");
-            sb.AppendLine("        // Mirrors CheckedChain (keep in sync): up-front synchronous check and");
-            sb.AppendLine("        // every await gated by CheckedAwait — so the tuple path observes cancellation exactly like");
-            sb.AppendLine("        // the scalar StructuredTask-source overload.");
-            sb.AppendLine("        var ct = s.CancellationTokenSource.Token;");
-            sb.AppendLine("        ct.ThrowIfCancellationRequested();");
-            sb.AppendLine("        var impl = async () =>");
-            sb.AppendLine("        {");
-            sb.AppendLine("            var source = await s.Task.CheckedAwait(ct).ConfigureAwait(false);");
-            sb.AppendLine($"            return await Completed(func({tv})).CheckedAwait(ct).ConfigureAwait(false);");
-            sb.AppendLine("        };");
-            sb.AppendLine();
-            sb.AppendLine("        return new StructuredTask<TResult>(impl(), s);");
-            sb.AppendLine("    }");
-            sb.AppendLine();
-            sb.AppendLine($"    public static async StructuredTask<TResult> I<{ty}, TResult>(this Task<({ty})> s, Func<{ty}, Task<TResult>> func)");
-            sb.AppendLine("    {");
-            sb.AppendLine("        var source = await s.ConfigureAwait(false);");
-            sb.AppendLine($"        return await func({tv}).ConfigureAwait(false);");
-            sb.AppendLine("    }");
-            sb.AppendLine();
-            sb.AppendLine($"    public static StructuredTask<TResult> I<{ty}, TResult>(this StructuredTask<({ty})> s, Func<{ty}, Task<TResult>> func)");
-            sb.AppendLine("    {");
-            sb.AppendLine("        // Mirrors CheckedChain (keep in sync): up-front synchronous check and");
-            sb.AppendLine("        // every await gated by CheckedAwait — so the tuple path observes cancellation exactly like");
-            sb.AppendLine("        // the scalar StructuredTask-source overload.");
-            sb.AppendLine("        var ct = s.CancellationTokenSource.Token;");
-            sb.AppendLine("        ct.ThrowIfCancellationRequested();");
-            sb.AppendLine("        var impl = async () =>");
-            sb.AppendLine("        {");
-            sb.AppendLine("            var source = await s.Task.CheckedAwait(ct).ConfigureAwait(false);");
-            sb.AppendLine($"            return await func({tv}).CheckedAwait(ct).ConfigureAwait(false);");
-            sb.AppendLine("        };");
-            sb.AppendLine();
-            sb.AppendLine("        return new StructuredTask<TResult>(impl(), s);");
-            sb.AppendLine("    }");
-            sb.AppendLine();
-            sb.AppendLine($"    public static StructuredTask<TResult> I<{ty}, TResult>(this Task<({ty})> s, Func<{ty}, StructuredTask<TResult>> func)");
-            sb.AppendLine($"        => ChainStructuredToStructured(new StructuredTask<({ty})>(s), t => func({targ}));");
-            sb.AppendLine();
-            sb.AppendLine($"    public static StructuredTask<TResult> I<{ty}, TResult>(this StructuredTask<({ty})> s, Func<{ty}, StructuredTask<TResult>> func)");
-            sb.AppendLine("        // Shares the source's CancellationTokenSource (ownership transfer) so cancelling the returned");
-            sb.AppendLine("        // pipe reaches upstream stages — a linked child source would only propagate downstream.");
-            sb.AppendLine($"        => ChainStructuredToStructured(s, t => func({targ}));");
+            foreach (var source in new[] { $"({ty})", $"Task<({ty})>", $"StructuredTask<({ty})>" })
+            {
+                // For a plain tuple, the PipeEx package has this one.
+                if (source != $"({ty})")
+                    AppendOverload($"Func<{ty}, TResult>", $"t => func({items})");
+                AppendOverload($"Func<{ty}, Task<TResult>>", $"t => func({items})");
+                AppendOverload($"Func<{ty}, StructuredTask<TResult>>", $"t => func({items})");
 
-            // Cancellation-aware tuple overloads: destructure the source and hand the carried token to the
-            // job (the value/Task sources own a fresh CancellationTokenSource; the StructuredTask source
-            // shares its own) so a running operation can be cancelled in flight, not only between stages.
-            // Every await is gated by CheckedAwait — the same checked path the scalar token overloads use —
-            // so cancellation is honoured between the source and the job, and after the job, even when the
-            // job ignores the token it was handed. The negative priority lets a token-free overload win
-            // whenever both fit (see the token I overloads in StructuredConcurrency.cs).
-            sb.AppendLine();
-            sb.AppendLine("    [System.Runtime.CompilerServices.OverloadResolutionPriority(-1)]");
-            sb.AppendLine($"    public static StructuredTask<TResult> I<{ty}, TResult>(this ({ty}) source, Func<{ty}, CancellationToken, Task<TResult>> func)");
-            sb.AppendLine("    {");
-            sb.AppendLine("        var cts = new CancellationTokenSource();");
-            sb.AppendLine($"        var impl = async () => await func({tv}, cts.Token).CheckedAwait(cts.Token).ConfigureAwait(false);");
-            sb.AppendLine("        return new StructuredTask<TResult>(impl(), cts);");
-            sb.AppendLine("    }");
-            sb.AppendLine();
-            sb.AppendLine("    [System.Runtime.CompilerServices.OverloadResolutionPriority(-1)]");
-            sb.AppendLine($"    public static StructuredTask<TResult> I<{ty}, TResult>(this Task<({ty})> s, Func<{ty}, CancellationToken, Task<TResult>> func)");
-            sb.AppendLine("    {");
-            sb.AppendLine("        var cts = new CancellationTokenSource();");
-            sb.AppendLine("        var ct = cts.Token;");
-            sb.AppendLine("        var impl = async () =>");
-            sb.AppendLine("        {");
-            sb.AppendLine("            var source = await s.CheckedAwait(ct).ConfigureAwait(false);");
-            sb.AppendLine($"            return await func({tv}, ct).CheckedAwait(ct).ConfigureAwait(false);");
-            sb.AppendLine("        };");
-            sb.AppendLine("        return new StructuredTask<TResult>(impl(), cts);");
-            sb.AppendLine("    }");
-            sb.AppendLine();
-            sb.AppendLine("    [System.Runtime.CompilerServices.OverloadResolutionPriority(-1)]");
-            sb.AppendLine($"    public static StructuredTask<TResult> I<{ty}, TResult>(this StructuredTask<({ty})> s, Func<{ty}, CancellationToken, Task<TResult>> func)");
-            sb.AppendLine("    {");
-            sb.AppendLine("        // Inlines the token-aware CheckedChain pattern (keep in sync): the");
-            sb.AppendLine("        // tuple func signature cannot be fed to CheckedChain without an adapter, so the up-front");
-            sb.AppendLine("        // check + CheckedAwait-gated awaits are reproduced here verbatim.");
-            sb.AppendLine("        var ct = s.CancellationTokenSource.Token;");
-            sb.AppendLine("        ct.ThrowIfCancellationRequested();");
-            sb.AppendLine("        var impl = async () =>");
-            sb.AppendLine("        {");
-            sb.AppendLine("            var source = await s.Task.CheckedAwait(ct).ConfigureAwait(false);");
-            sb.AppendLine($"            return await func({tv}, ct).CheckedAwait(ct).ConfigureAwait(false);");
-            sb.AppendLine("        };");
-            sb.AppendLine("        return new StructuredTask<TResult>(impl(), s);");
-            sb.AppendLine("    }");
+                // The negative priority lets an overload without the token win whenever both fit (see the token
+                // I overloads in StructuredConcurrency.cs).
+                sb.AppendLine();
+                sb.Append("    [System.Runtime.CompilerServices.OverloadResolutionPriority(-1)]");
+                AppendOverload($"Func<{ty}, CancellationToken, Task<TResult>>", $"(t, ct) => func({items}, ct)");
+
+                // Only takes the tuple apart. The I for a single value with the same kind of source does the rest.
+                void AppendOverload(string func, string stage)
+                {
+                    sb.AppendLine();
+                    sb.AppendLine($"    public static StructuredTask<TResult> I<{ty}, TResult>(this {source} source, {func} func)");
+                    sb.AppendLine($"        => I(source, {stage});");
+                }
+            }
         }
 
         sb.AppendLine("}");

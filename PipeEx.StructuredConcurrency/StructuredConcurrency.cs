@@ -96,9 +96,8 @@ public static partial class StructuredConcurrency
     /// <summary>
     /// Awaits <paramref name="task"/>, then observes <paramref name="ct"/>, so an awaiting chain stops after
     /// the current await once cancellation is requested. Shared by the awaiting <c>I</c> / <c>Let</c> /
-    /// <c>Await</c> overloads, including the generated tuple <c>I</c> overloads. It must not check before the
-    /// await: <paramref name="task"/> can be a job that has just been started, and throwing there would end
-    /// the chain while that job is still running.
+    /// <c>Await</c> overloads. It must not check before the await: <paramref name="task"/> can be a job that
+    /// has just been started, and throwing there would end the chain while that job is still running.
     /// </summary>
     internal static async Task<T> CheckedAwait<T>(this Task<T> task, CancellationToken ct)
     {
@@ -126,9 +125,7 @@ public static partial class StructuredConcurrency
     /// <c>I</c> and <c>Let</c> overloads so the cancellation-check pattern lives in one place. The up-front
     /// check runs synchronously so an already-cancelled source throws from the chaining call itself; the
     /// trailing check of the source await runs before <paramref name="map"/> is invoked, so cancellation
-    /// observed after the source completes still skips the factory. NOTE: the generated
-    /// <c>StructuredTask</c>-tuple <c>I</c> overloads (TupleDestructuringGenerator) inline this pattern —
-    /// keep them in sync when changing it.
+    /// observed after the source completes still skips the factory.
     /// </summary>
     private static Task<TResult> CheckedChain<TSource, TResult>(StructuredTask<TSource> source, Func<TSource, Task<TResult>> map)
     {
@@ -151,8 +148,7 @@ public static partial class StructuredConcurrency
     /// and after each await, so the up-front (synchronous) check still throws from the chaining call on
     /// an already-cancelled source, and even a job that ignores the token it was handed cannot complete
     /// the chain successfully — the checkpoint after it discards the result and completes the chain as
-    /// canceled. NOTE: the generated <c>StructuredTask</c>-tuple token <c>I</c> overloads
-    /// (TupleDestructuringGenerator) inline this pattern — keep them in sync when changing it.
+    /// canceled.
     /// </summary>
     private static Task<TResult> CheckedChain<TSource, TResult>(StructuredTask<TSource> source, Func<TSource, CancellationToken, Task<TResult>> map)
     {
@@ -219,8 +215,8 @@ public static partial class StructuredConcurrency
     }
 
     /// <summary>
-    /// Shared worker behind the source-awaiting <c>... -&gt; StructuredTask</c> chains (the scalar and
-    /// generated tuple <c>I</c> overloads and the <c>StructuredTask</c>-source <c>Let</c>): awaits
+    /// Shared worker behind the source-awaiting <c>... -&gt; StructuredTask</c> chains (the <c>I</c>
+    /// overloads and the <c>StructuredTask</c>-source <c>Let</c>): awaits
     /// <paramref name="source"/>, then — only if cancellation has not been requested — invokes
     /// <paramref name="func"/> for the inner StructuredTask and waits for it. If the source or the factory
     /// is cancelled, the rest of the pipe is cancelled too. When <paramref name="deferStart"/> is set the
@@ -255,8 +251,8 @@ public static partial class StructuredConcurrency
     /// chain could never cancel upstream stages: cancelling the returned pipe would leave a token-aware
     /// upstream job running — and hang the pipe outright when that job only completes via its token.
     /// Sharing keeps the whole pipe on one CancellationTokenSource, matching the Task-returning overloads.
-    /// Used by all scalar and generated tuple <c>I</c> overloads that await a source and take a
-    /// StructuredTask-returning function. A <c>Task</c> source becomes a pipe of its own first.
+    /// Used by the <c>I</c> overloads that await a source and take a StructuredTask-returning function. A
+    /// <c>Task</c> source becomes a pipe of its own first.
     /// </summary>
     private static StructuredTask<TResult> ChainStructuredToStructured<TSource, TResult>(StructuredTask<TSource> source, Func<TSource, StructuredTask<TResult>> func)
     {
