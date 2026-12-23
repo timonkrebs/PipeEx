@@ -82,7 +82,7 @@ internal sealed class Disposal
         disposed.Token.Register(dispose);
     }
 
-    public void Run() => disposed.Cancel();
+    public void Run() => StructuredConcurrency.RunWithEnoughStack(disposed.Cancel);
 }
 
 [AsyncMethodBuilder(typeof(AsyncStructuredTaskMethodBuilder<>))]

@@ -172,7 +172,7 @@ public static partial class StructuredConcurrency
     // every stage reads its token when it is created: a disposed CancellationTokenSource no longer hands out
     // its token, but one that has been read before still works. Its Cancel method throws as well, which must
     // not get in the way either: a disposed pipe just cannot be cancelled any more.
-    private static void CancelUnlessDisposed(CancellationTokenSource cts)
+    private static void CancelUnlessDisposed(CancellationTokenSource cts) => RunWithEnoughStack(() =>
     {
         try
         {
@@ -181,6 +181,21 @@ public static partial class StructuredConcurrency
         catch (ObjectDisposedException)
         {
         }
+    });
+
+    /// <summary>
+    /// Runs <paramref name="action"/>, or starts it on another thread if the stack of this one is almost full.
+    /// Cancelling or disposing a pipe goes on to the pipes inside it. A function that calls itself, for example
+    /// to poll something, can nest thousands of them, and a stack overflow would end the process.
+    /// </summary>
+    internal static void RunWithEnoughStack(Action action)
+    {
+        // Waiting for the other thread could cause a deadlock: if the pipes end there, that thread waits until
+        // the cancellation callbacks on this one have returned.
+        if (RuntimeHelpers.TryEnsureSufficientExecutionStack())
+            action();
+        else
+            _ = Task.Run(action);
     }
 
     /// <summary>

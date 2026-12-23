@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using PipeEx;
 using PipeEx.StructuredConcurrency;
 
@@ -261,9 +262,14 @@ public class StructuredConcurrencyDisposeTests : StructuredConcurrencyTestBase
         pipe.Dispose();
         source.SetResult(1);
 
-        for (var i = 0; i < 1000 && !IsDisposed(value); i++)
+        await AssertGetsDisposed(value);
+    }
+
+    private static async Task AssertGetsDisposed(StructuredTask pipe)
+    {
+        for (var i = 0; i < 1000 && !IsDisposed(pipe); i++)
             await Task.Delay(10);
-        Assert.True(IsDisposed(value));
+        Assert.True(IsDisposed(pipe));
     }
 
     [Fact]
@@ -330,6 +336,80 @@ public class StructuredConcurrencyDisposeTests : StructuredConcurrencyTestBase
         outside.Cancel();
 
         Assert.True(owner.CancellationTokenSource.Token.IsCancellationRequested);
+    }
+
+    // A function that calls itself, for example to poll something, can nest pipes very deeply. Cancelling and
+    // disposing go through all of them. If that overflows the stack, the whole test run crashes.
+    private static StructuredTask<int> Nest(int depth, Func<StructuredTask<int>> innermost)
+    {
+        static async Task<int> CheckAsync() { await Task.Yield(); return 1; }
+
+        return depth == 0 ? innermost() : CheckAsync().I((int _) => Nest(depth - 1, innermost));
+    }
+
+    private static Task RunWithAlmostFullStack(Action action)
+    {
+        static void Run(Action action)
+        {
+            if (RuntimeHelpers.TryEnsureSufficientExecutionStack())
+                Run(action);
+            else
+                action();
+            GC.KeepAlive(action); // Without it, the compiler could turn the recursion into a loop.
+        }
+
+        return Task.Run(() => Run(action)).WaitAsync(Timeout);
+    }
+
+    [Fact]
+    public async Task Dispose_WithVeryDeeplyNestedPipes_ReachesTheInnermost()
+    {
+        using var outside = new CancellationTokenSource();
+        var innermost = new StructuredTask<int>(Job(), outside.Token);
+        var pipe = Nest(5_000, () => innermost);
+        await AssertAllEnd([pipe], TaskStatus.RanToCompletion);
+
+        await RunWithAlmostFullStack(pipe.Dispose);
+
+        await AssertGetsDisposed(innermost);
+    }
+
+    [Fact]
+    public async Task Cancel_WithVeryDeeplyNestedPipes_ReachesTheInnermost()
+    {
+        TaskCompletionSource<int> reached = NewSource(), cancelled = NewSource();
+        var innermost = Pipe(NewSource().Task);
+        innermost.CancellationTokenSource.Token.Register(() => cancelled.SetResult(1));
+        var pipe = Nest(5_000, () =>
+        {
+            reached.SetResult(1);
+            return innermost;
+        });
+        await reached.Task.WaitAsync(Timeout);
+
+        await RunWithAlmostFullStack(pipe.CancellationTokenSource.Cancel);
+
+        await cancelled.Task.WaitAsync(Timeout);
+    }
+
+    [Fact]
+    public async Task Cancel_WithAnAlmostFullStack_EndsThePipesWithoutADeadlock()
+    {
+        // The cancellation continues on another thread, where this source ends the pipes. Each of them waits
+        // until its cancellation callback has returned, also the one that runs on the first thread.
+        TaskCompletionSource<int> reached = NewSource(), source = new();
+        var innermost = Pipe(source.Task);
+        innermost.CancellationTokenSource.Token.Register(() => source.SetCanceled());
+        var pipe = Nest(10, () =>
+        {
+            reached.SetResult(1);
+            return innermost;
+        });
+        await reached.Task.WaitAsync(Timeout);
+
+        await RunWithAlmostFullStack(pipe.CancellationTokenSource.Cancel);
+
+        await AssertAllEnd([pipe], TaskStatus.Canceled);
     }
 
     // Nothing is disposed here, but Cancel can also fail because of what others have registered on the token.
