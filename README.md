@@ -75,10 +75,11 @@ public int Calc(int x) => x.I(x => (x + 2, x + 4))
 
 ### Asynchronous Operations
 
-PipeEx supports chaining asynchronous operations. The library automatically handles awaiting tasks:
+`PipeEx.StructuredConcurrency` extends the pipe to asynchronous operations (the base `PipeEx` package
+is synchronous only). The library automatically handles awaiting tasks:
 
 ```csharp
-// awaiting is handled automatically
+// awaiting is handled automatically (requires PipeEx.StructuredConcurrency)
 public Task<int> Calc(int x) => x.I(FuncXAsync)
                                  .I(x => x + 2)
                                  .I(FuncYAsync)
@@ -152,6 +153,7 @@ into this:
 ```csharp
 public async Task<Result<WeatherReport, Failure>> Handle(string region, DateTime date) =>
     await WeatherReport.Create(region, date)
+        .ToSuccess<WeatherReport, Failure>()
         .Then(regionValidator.ValidateRegion)
         .Then(dateChecker.CheckDate)
         .Then(cache.TryPopulate)
@@ -190,6 +192,16 @@ public Task<int> Calc(int x) => x.I(FuncXAsync)
                                  .I(FuncYAsync);
 ```
 
+Every stage waits for the one before it, even if it ignores its value. A function that returns a plain
+`Task` is awaited too, so its failure is not lost. A `ValueTask` is not: write `async v => await …` for it.
+
+If the source is a `Task<T>` and `PipeEx` is imported too, C# cannot tell whether `_ => NotifyAsync()` is
+meant for the task or for its result, and reports an ambiguous call. Give the parameter its type there:
+
+```csharp
+LoadAsync(id).I((int _) => NotifyAsync());   // waits for LoadAsync first
+```
+
 Keep the `StructuredTask<T>` instead of awaiting it immediately and you can cancel the whole
 pipeline from the outside through its `CancellationTokenSource`:
 
@@ -198,11 +210,11 @@ StructuredTask<int> task = x.I(FuncXAsync).I(FuncYAsync);
 task.CancellationTokenSource.Cancel();   // observed between pipeline stages
 ```
 
-By default the carried token is only *observed between stages*: a stage that is already running is
-awaited to completion before the next checkpoint throws. To let a running stage stop the moment
-cancellation is requested, take a `CancellationToken` as the stage's last parameter and pass it into the
-asynchronous work — PipeEx flows the pipe's own token in for you, so cancelling the chain interrupts
-whichever stage is in flight:
+By default the carried token is only *observed between stages* and at the end of the pipe: a stage that is
+already running is awaited to completion before the pipe ends as cancelled. To let a running stage stop
+the moment cancellation is requested, take a `CancellationToken` as the stage's last parameter and pass it
+into the asynchronous work — PipeEx flows the pipe's own token in for you, so cancelling the chain
+interrupts whichever stage is in flight:
 
 ```csharp
 StructuredTask<int> task = x.I((v, ct) => FetchAsync(v, ct))     // ct is the pipe's token
@@ -219,6 +231,14 @@ x.Let((v, ct) => LoadAAsync(v, ct))      // started immediately, observes the to
  .Await((source, a, b) => source + a + b);
 ```
 
+If a stage fits both with and without the token, PipeEx uses it without: `x.I(FetchAsync)` calls
+`FetchAsync(v)` even when a `FetchAsync(v, ct)` exists too. Write `(v, ct) => FetchAsync(v, ct)` to pass
+the token on. Likewise, `(a, b) => …` on a two-element tuple means its two elements, unless `b` is used
+as a token.
+
+Cancelling a pipe also cancels the pipes that its stages have returned. If several pipes need the same result,
+share it as a `Task<T>`. Otherwise, cancelling one of them cancels it for all.
+
 #### Concurrent async-let with `Let` / `Await`
 
 `Let` starts an additional asynchronous computation that runs concurrently with the source, and
@@ -231,8 +251,10 @@ public Task<int> Combine(int x) =>
      .Await((source, a, b) => source + a + b);
 ```
 
-`Await` awaits the source and every deferred result, so all of their exceptions are observed. The
-projection is free to ignore any argument it does not need:
+`Await` awaits the source and every deferred result; the first failure propagates, and any deferred
+result the projection never reached is still observed in the background (so nothing surfaces as an
+unobserved task exception). If the projection returns a task or another pipe, that is awaited too, so its
+failure is not lost. The projection is free to ignore any argument it does not need:
 
 ```csharp
 x.Let(() => LoadAAsync(x))
@@ -240,8 +262,22 @@ x.Let(() => LoadAAsync(x))
  .Await((source, _, b) => source + b);   // LoadAAsync's result is awaited but not used here
 ```
 
+A pipe also waits for a `Let` value that no `Await` joins. The stages after the `Let` run alongside it, but
+the pipe ends only when the value is there, and fails if it fails. As with `Await`, the first failure of a
+stage ends the pipe right away.
+
+```csharp
+x.Let(() => LoadAAsync(x))   // runs alongside FuncXAsync
+ .I(FuncXAsync);             // the pipe ends when both have finished
+```
+
 > This package is pre-release. A chain holds a `CancellationTokenSource`; dispose the final
-> `StructuredTask<T>` (for example with `using`) when you need deterministic cleanup.
+> `StructuredTask<T>` (for example with `using`) when you need deterministic cleanup. Await it first: a
+> pipe that is disposed while it is still running goes on to its end, but can no longer be cancelled.
+>
+> If you create a pipe with a token from outside, `new StructuredTask<T>(task, token)`, always dispose the
+> final pipe. Otherwise a part of it stays in memory for as long as the source of that token lives. If a
+> stage returns such a pipe, it is disposed together with the pipe around it.
 
 ## Planned Features
 
