@@ -20,12 +20,15 @@ public abstract class StructuredTask
 
     public void Dispose() { if (MustHandleDisposing) CancellationTokenSource.Dispose(); }
 
-    // Like a stage, a Let value ends as canceled if the pipe has been cancelled while it was running.
+    // Like a stage, a Let value ends as canceled if the pipe has been cancelled while it was running. A pipe can
+    // live long and get many values, so it does not keep their results, or tasks that no longer matter.
     private protected Task<TDeferred> AddDeferred<TDeferred>(Task<TDeferred> deferredTask)
     {
         var checkedTask = deferredTask.CheckedAwait(CancellationTokenSource.Token);
-        DeferredTasks = [.. DeferredTasks, checkedTask];
+        DeferredTasks = [.. DeferredTasks.Where(task => !task.IsCompletedSuccessfully), WithoutResult(checkedTask)];
         return checkedTask;
+
+        static async Task WithoutResult(Task task) => await task.ConfigureAwait(false);
     }
 }
 
