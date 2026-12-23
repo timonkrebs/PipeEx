@@ -20,8 +20,17 @@ public abstract class StructuredConcurrencyTestBase
         throw new InvalidOperationException(message);
     }
 
+    protected static TaskCompletionSource<int> NewSource() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    protected static void End(TaskCompletionSource<int> source, TaskStatus outcome)
+    {
+        if (outcome == TaskStatus.RanToCompletion) source.SetResult(1);
+        else if (outcome == TaskStatus.Faulted) source.SetException(new InvalidOperationException("boom"));
+        else source.SetCanceled();
+    }
+
     // Waits for all pipes together, so that a failing test does not wait for each of them in turn.
-    protected static async Task AssertAllEnd(Task<int>[] pipes, TaskStatus expected)
+    protected static async Task AssertAllEnd(Task[] pipes, TaskStatus expected)
     {
         await Task.WhenAny(Task.WhenAll(pipes), Task.Delay(Timeout));
         Assert.All(pipes, pipe =>
@@ -49,6 +58,27 @@ public abstract class StructuredConcurrencyTestBase
         1.Let(() => Job()).Let((_, ct) => job()),
         1.Let(() => Job()).Let(_ => Pipe(job())),
     ];
+
+    // Every kind of stage that has the pipe of its function as its result, because its overload is not made for
+    // pipes: Await has no other, and a generic method like Then hides the type of the function. All of them can
+    // be used several times and then continue the same source.
+    protected static Func<Func<StructuredTask<int>>, StructuredTask<StructuredTask<int>>>[] StagesWithAPipeAsResult()
+    {
+        static StructuredTask<TResult> Then<T, TResult>(StructuredTask<T> pipe, Func<T, TResult> func) => pipe.I(func);
+        static StructuredTask<TResult> ThenPair<T1, T2, TResult>(StructuredTask<(T1, T2)> pipe, Func<T1, T2, TResult> func) => pipe.I(func);
+
+        var pipe = Pipe(Job());
+        var pair = Pipe(Task.FromResult((1, 2)));
+        var chain = 1.Let(() => Job());
+        var longChain = 1.Let(() => Job()).Let(() => Job());
+        return
+        [
+            create => Then(pipe, _ => create()),
+            create => ThenPair(pair, (_, _) => create()),
+            create => chain.Await((_, _) => create()),
+            create => longChain.Await((_, _, _) => create()),
+        ];
+    }
 
     // Everything that can follow a pipe. Here, Await only joins the values of the Lets after the pipe.
     protected static StructuredTask<int>[] Continue(StructuredTask<int> pipe) =>

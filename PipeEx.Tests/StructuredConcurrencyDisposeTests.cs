@@ -31,16 +31,8 @@ public class StructuredConcurrencyDisposeTests : StructuredConcurrencyTestBase
             source.I((int _) => Pipe(Job())),
             Pair().I((a, b, ct) => Job()),
             Pair().I((a, b) => Pipe(Job())),
+            .. StagesWithAPipeAsResult().Select(stage => stage(() => Pipe(source)).I(inner => inner)),
         ];
-    }
-
-    private static TaskCompletionSource<int> NewSource() => new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-    private static void End(TaskCompletionSource<int> source, TaskStatus outcome)
-    {
-        if (outcome == TaskStatus.RanToCompletion) source.SetResult(1);
-        else if (outcome == TaskStatus.Faulted) source.SetException(new InvalidOperationException("boom"));
-        else source.SetCanceled();
     }
 
     [Theory]
@@ -73,6 +65,7 @@ public class StructuredConcurrencyDisposeTests : StructuredConcurrencyTestBase
             Pipe(Job()).I(_ => DisposedTooEarly(source.Task)),
             1.Let(_ => DisposedTooEarly(source.Task)),
             Pipe(Job()).Let(_ => DisposedTooEarly(source.Task)),
+            .. StagesWithAPipeAsResult().Select(stage => stage(() => DisposedTooEarly(source.Task)).I(inner => inner)),
         ];
 
         End(source, outcome);
@@ -122,6 +115,53 @@ public class StructuredConcurrencyDisposeTests : StructuredConcurrencyTestBase
         source.SetResult(1);
 
         await AssertAllEnd([.. pipes], TaskStatus.Canceled);
+    }
+
+    // A stage that is added to a cancelled pipe throws right away or returns a pipe that ends as cancelled.
+    // Either way, disposing the pipe that the caller is left with has to be enough.
+    [Fact]
+    public void Dispose_AfterAddingAStageToACancelledPipe_StillDisposesIt()
+    {
+        static void AssertStaysDisposable<TPipe>(Func<TPipe> create, Func<TPipe, StructuredTask>[] stages) where TPipe : StructuredTask
+        {
+            foreach (var stage in stages)
+            {
+                var pipe = create();
+                pipe.CancellationTokenSource.Cancel();
+                StructuredTask last = pipe;
+                try
+                {
+                    last = stage(pipe);
+                }
+                catch (OperationCanceledException)
+                {
+                }
+
+                last.Dispose();
+                Assert.True(IsDisposed(pipe));
+            }
+        }
+
+        AssertStaysDisposable(() => Pipe(Job()),
+        [
+            pipe => pipe.I(v => v),
+            pipe => pipe.I(_ => Job()),
+            pipe => pipe.I((_, ct) => Job()),
+            pipe => pipe.I(_ => Pipe(Job())),
+            pipe => pipe.Let(() => Job()),
+            pipe => pipe.Let(_ => Job()),
+            pipe => pipe.Let((_, ct) => Job()),
+            pipe => pipe.Let(_ => Pipe(Job())),
+        ]);
+        AssertStaysDisposable(() => 1.Let(() => Job()),
+        [
+            chain => chain.Await((a, b) => a + b),
+            chain => chain.Let(() => Job()),
+            chain => chain.Let(_ => Job()),
+            chain => chain.Let((_, ct) => Job()),
+            chain => chain.Let(_ => Pipe(Job())),
+        ]);
+        AssertStaysDisposable(() => 1.Let(() => Job()).Let(() => Job()), [chain => chain.Await((a, b, c) => a + b + c)]);
     }
 
     [Fact]
@@ -245,6 +285,26 @@ public class StructuredConcurrencyDisposeTests : StructuredConcurrencyTestBase
         foreach (var pipe in pipes)
             pipe.Dispose();
 
+        Assert.All(returned, pipe => Assert.True(IsDisposed(pipe)));
+        Assert.All(returnedToOthers, pipe => Assert.False(IsDisposed(pipe)));
+    }
+
+    [Fact]
+    public async Task Dispose_OfAPipeWithAPipeAsResult_DisposesOnlyThatOne()
+    {
+        using var outside = new CancellationTokenSource();
+        ConcurrentBag<StructuredTask<int>> returned = [], returnedToOthers = [];
+        var stages = StagesWithAPipeAsResult();
+        StructuredTask<StructuredTask<int>>[] Build(ConcurrentBag<StructuredTask<int>> returned) =>
+            [.. stages.Select(stage => stage(() => AddTo(returned, new StructuredTask<int>(Job(), outside.Token))))];
+        var others = Build(returnedToOthers);
+        var pipes = Build(returned);
+        await AssertAllEnd([.. others, .. pipes], TaskStatus.RanToCompletion);
+
+        foreach (var pipe in pipes)
+            pipe.Dispose();
+
+        Assert.Equal(pipes.Length, returned.Count);
         Assert.All(returned, pipe => Assert.True(IsDisposed(pipe)));
         Assert.All(returnedToOthers, pipe => Assert.False(IsDisposed(pipe)));
     }

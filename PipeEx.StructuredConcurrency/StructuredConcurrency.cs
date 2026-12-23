@@ -27,7 +27,11 @@ public static partial class StructuredConcurrency
 
     [OverloadResolutionPriority(2)]
     public static StructuredTask<TResult> I<TSource, TResult>(this StructuredTask<TSource> source, Func<TSource, TResult> func)
-        => new StructuredTask<TResult>(CheckedChain(source, s => Completed(func(s))), source);
+    {
+        source.CancellationTokenSource.Token.ThrowIfCancellationRequested();
+        var outer = source.Continue();
+        return new StructuredTask<TResult>(CheckedChain(outer, (s, ct) => Completed(func(s), outer, ct)), outer);
+    }
 
     [OverloadResolutionPriority(2)]
     public static async StructuredTask<TResult> I<TSource, TResult>(this Task<TSource> source, Func<TSource, Task<TResult>> func)
@@ -107,15 +111,18 @@ public static partial class StructuredConcurrency
     }
 
     /// <summary>
-    /// Completes with <paramref name="result"/>, after waiting for it if it is a task itself. A function that
-    /// returns a plain <see cref="Task"/> has no value to pass on, so it binds to the overloads for
-    /// synchronous functions. Its task still belongs to the stage: the stage ends, fails or is cancelled with
-    /// it. The same goes for a task that <c>Let</c> gets as its source.
+    /// Completes with <paramref name="result"/>, after waiting for it if it is a task or a pipe itself. A
+    /// function that returns a plain <see cref="Task"/> has no value to pass on, so it binds to the overloads
+    /// for synchronous functions, and <c>Await</c> has no others. What it returns still belongs to the stage:
+    /// the stage ends, fails or is cancelled with it. A pipe also belongs to <paramref name="outer"/>, see
+    /// <see cref="RunInnerStructured"/>. The same goes for a task that <c>Let</c> gets as its source.
     /// </summary>
-    private static async Task<TResult> Completed<TResult>(TResult result)
+    private static async Task<TResult> Completed<TResult>(TResult result, StructuredTask? outer = null, CancellationToken ct = default)
     {
         if (result is Task task)
             await task.ConfigureAwait(false);
+        else if (result is StructuredTask inner)
+            await inner.RunInside(outer, ct).ConfigureAwait(false);
         return result;
     }
 
@@ -201,7 +208,7 @@ public static partial class StructuredConcurrency
     /// normally. The checkpoint after it still ends the outer pipe as canceled, matching the Task-returning
     /// overloads.
     /// </summary>
-    private static async Task<TResult> RunInnerStructured<TResult>(StructuredTask<TResult> inner, StructuredTask outer, CancellationToken ct)
+    internal static async Task<TResult> RunInnerStructured<TResult>(StructuredTask<TResult> inner, StructuredTask? outer, CancellationToken ct)
     {
         try
         {
@@ -210,7 +217,7 @@ public static partial class StructuredConcurrency
         }
         finally
         {
-            outer.TakeOver(inner);
+            outer?.TakeOver(inner);
         }
     }
 
@@ -256,8 +263,7 @@ public static partial class StructuredConcurrency
     /// </summary>
     private static StructuredTask<TResult> ChainStructuredToStructured<TSource, TResult>(StructuredTask<TSource> source, Func<TSource, StructuredTask<TResult>> func)
     {
-        // The new pipe takes over the pipe that func returns. The source must not, others can continue it too.
-        var outer = new StructuredTask<TSource>(source.Task, source);
+        var outer = source.Continue();
         return new StructuredTask<TResult>(ChainInnerStructured(outer, func), outer);
     }
 
@@ -383,7 +389,7 @@ public static partial class StructuredConcurrency
         // child source: linking is one-way, so cancelling the returned chain could never reach the
         // upstream stages (see ChainStructuredToStructured).
         source.CancellationTokenSource.Token.ThrowIfCancellationRequested();
-        var outer = new StructuredTask<TSource>(source.Task, source);
+        var outer = source.Continue();
         return new StructuredDeferredTask<TSource, TDeferred>(outer, ChainInnerStructured(outer, func, deferStart: true));
     }
 
@@ -404,13 +410,14 @@ public static partial class StructuredConcurrency
     {
         var ct = source.CancellationTokenSource.Token;
         ct.ThrowIfCancellationRequested();
-        return new StructuredDeferredTask<TResult, TDeferredSource>(Run(), source, source.deferredTask1);
+        var outer = source.Continue();
+        return new StructuredDeferredTask<TResult, TDeferredSource>(Run(), outer, source.deferredTask1);
 
         async Task<TResult> Run()
         {
             var s = await source.Task.CheckedAwait(ct).ConfigureAwait(false);
             var d = await source.deferredTask1.CheckedAwait(ct).ConfigureAwait(false);
-            return await Completed(func(s, d)).CheckedAwait(ct).ConfigureAwait(false);
+            return await Completed(func(s, d), outer, ct).CheckedAwait(ct).ConfigureAwait(false);
         }
     }
 
@@ -432,14 +439,15 @@ public static partial class StructuredConcurrency
     {
         var ct = source.CancellationTokenSource.Token;
         ct.ThrowIfCancellationRequested();
-        return new StructuredDeferredTask<TResult, TDeferredSource1, TDeferredSource2>(Run(), source, source.deferredTask1, source.deferredTask2);
+        var outer = source.Continue();
+        return new StructuredDeferredTask<TResult, TDeferredSource1, TDeferredSource2>(Run(), outer, source.deferredTask1, source.deferredTask2);
 
         async Task<TResult> Run()
         {
             var s = await source.Task.CheckedAwait(ct).ConfigureAwait(false);
             var d1 = await source.deferredTask1.CheckedAwait(ct).ConfigureAwait(false);
             var d2 = await source.deferredTask2.CheckedAwait(ct).ConfigureAwait(false);
-            return await Completed(func(s, d1, d2)).CheckedAwait(ct).ConfigureAwait(false);
+            return await Completed(func(s, d1, d2), outer, ct).CheckedAwait(ct).ConfigureAwait(false);
         }
     }
 

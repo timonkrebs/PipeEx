@@ -53,6 +53,10 @@ public abstract class StructuredTask
             Disposal.Add(returnedPipe.Disposal.Run);
     }
 
+    // Waits for the end of this pipe as a part of the pipe outer, see StructuredConcurrency.RunInnerStructured.
+    // For stages that do not know the type of its result.
+    internal virtual Task RunInside(StructuredTask? outer, CancellationToken ct) => Task.CompletedTask;
+
     // Like a stage, a Let value ends as canceled if the pipe has been cancelled while it was running. A pipe can
     // live long and get many values, so it does not keep their results, or tasks that no longer matter.
     private protected Task<TDeferred> AddDeferred<TDeferred>(Task<TDeferred> deferredTask)
@@ -106,6 +110,12 @@ public class StructuredTask<T> : StructuredTask, IDisposable
 
     // The result of this stage alone. The next stage builds on it, so it runs alongside open Let values.
     internal Task<T> Task { get; }
+
+    // A new pipe with the same result, for a stage whose function can return a pipe. The new pipe takes that
+    // one over. This pipe must not do that, because others can continue it too.
+    internal StructuredTask<T> Continue() => new(Task, this);
+
+    internal override Task RunInside(StructuredTask? outer, CancellationToken ct) => StructuredConcurrency.RunInnerStructured(this, outer, ct);
 
     // The end of the pipe, which is what callers await: the result, but only once every Let value is there
     // too. Otherwise a value that no Await joins could be left running, and its failure would get lost.

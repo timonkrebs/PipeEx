@@ -250,7 +250,8 @@ public Task<int> Combine(int x) =>
 
 `Await` awaits the source and every deferred result; the first failure propagates, and any deferred
 result the projection never reached is still observed in the background (so nothing surfaces as an
-unobserved task exception). The projection is free to ignore any argument it does not need:
+unobserved task exception). If the projection returns a task or another pipe, that is awaited too, so its
+failure is not lost. The projection is free to ignore any argument it does not need:
 
 ```csharp
 x.Let(() => LoadAAsync(x))

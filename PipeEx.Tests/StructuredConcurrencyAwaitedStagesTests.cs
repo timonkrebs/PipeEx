@@ -134,6 +134,37 @@ public class StructuredConcurrencyAwaitedStagesTests : StructuredConcurrencyTest
             await Assert.ThrowsAsync<InvalidOperationException>(() => stage.WaitAsync(Timeout));
     }
 
+    [Theory]
+    [InlineData(TaskStatus.RanToCompletion)]
+    [InlineData(TaskStatus.Faulted)]
+    [InlineData(TaskStatus.Canceled)]
+    public async Task StageWithAPipeAsResult_EndsLikeThatPipe(TaskStatus outcome)
+    {
+        static StructuredTask<TResult> Then<T, TResult>(Task<T> task, Func<T, TResult> func) => task.I(func);
+
+        var source = NewSource();
+        Task[] stages =
+        [
+            .. StagesWithAPipeAsResult().Select(stage => stage(() => Pipe(source.Task))),
+            Then(Job(), _ => Pipe(source.Task)),
+        ];
+
+        Assert.All(stages, stage => Assert.False(stage.IsCompleted));
+        End(source, outcome);
+        await AssertAllEnd(stages, outcome);
+    }
+
+    [Fact]
+    public async Task Await_WithATaskOrAPipeAsResult_PassesItOn()
+    {
+        var chain = 1.Let(() => Task.FromResult(2));
+
+        Assert.Equal(3, await await chain.Await((a, b) => Task.FromResult(a + b)));
+        Assert.Equal(3, await await chain.Await((a, b) => Pipe(Task.FromResult(a + b))));
+        Assert.Equal(3, await chain.Await((a, b) => Task.FromResult(a + b)).I(sum => sum));
+        Assert.Equal(3, await chain.Await((a, b) => Pipe(Task.FromResult(a + b))).I(sum => sum));
+    }
+
     [Fact]
     public async Task Let_OnATask_AwaitPropagatesTheFailureOfThatTask()
     {
@@ -184,6 +215,7 @@ public class StructuredConcurrencyAwaitedStagesTests : StructuredConcurrencyTest
             1.Let(_ => Inner()),
             Pipe(Job()).Let(_ => Inner()),
             1.Let(() => Job()).Let(_ => Inner()),
+            .. StagesWithAPipeAsResult().Select(stage => stage(Inner).I(inner => inner)),
         ];
         for (var i = 0; i < 1000 && Volatile.Read(ref started) < pipes.Length; i++)
             await Task.Delay(10);
@@ -206,5 +238,25 @@ public class StructuredConcurrencyAwaitedStagesTests : StructuredConcurrencyTest
         Assert.False(chain.IsCompleted);
         running.SetResult(2);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => chain.WaitAsync(Timeout));
+    }
+
+    [Fact]
+    public async Task Cancel_WhileASynchronousFunctionRuns_EndsAsCanceled()
+    {
+        static int Cancel(StructuredTask pipe)
+        {
+            pipe.CancellationTokenSource.Cancel();
+            return 0;
+        }
+
+        var pipe = Pipe(Job());
+        var chain = 1.Let(() => Job());
+        var longChain = 1.Let(() => Job()).Let(() => Job());
+        await AssertAllEnd(
+        [
+            pipe.I(_ => Cancel(pipe)),
+            chain.Await((_, _) => Cancel(chain)),
+            longChain.Await((_, _, _) => Cancel(longChain)),
+        ], TaskStatus.Canceled);
     }
 }
