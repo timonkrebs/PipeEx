@@ -10,14 +10,13 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- Source generators must reference the OLDEST Roslyn the supported toolchains ship: a generator
-         referencing a newer Microsoft.CodeAnalysis than the host compiler is skipped with only warning
-         CS9057 and every generated overload silently disappears. 4.8.0 loads everywhere (VS 17.8+, all
-         .NET 8/9/10 SDKs); the 5.x bumps break stock SDKs (e.g. Ubuntu's .NET 10 SDK hosts Roslyn 5.0)
-         and every NuGet consumer of PipeEx/PipeEx.StructuredConcurrency on such a toolchain. Repo CI
-         does not catch this: with no global.json, the build uses the runner image's newest preinstalled
-         SDK (Roslyn >= 5.6), not the 9.0.x that setup-dotnet requests. Do not let dependabot bump this
-         without deliberately raising the minimum supported toolchain. -->
+    <!-- Keep this at the oldest Roslyn that this repository should build on. A generator that references
+         a newer Roslyn than the running compiler is skipped with only warning CS9057, and all generated
+         tuple overloads disappear. 4.8.0 is the version in the .NET 8.0.100 SDK; 5.6.0 broke the build
+         on SDK 10.0.111 (Roslyn 5.0). CI does not reliably catch such a bump: without a global.json it
+         builds with the runner image's newest SDK, not the 9.0.x from setup-dotnet, so 5.6.0 passed
+         there and 5.9.0 failed. Users of the NuGet packages are not affected, because the overloads are
+         compiled into the assemblies. -->
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.8.0" PrivateAssets="all" />
   </ItemGroup>
 
