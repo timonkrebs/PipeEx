@@ -23,9 +23,6 @@
   <ItemGroup>
     <None Include="..\README.md" Pack="true" PackagePath="\" />
   </ItemGroup>
-  <ItemGroup>
-    <PackageReference Include="Microsoft.SourceLink.GitHub" Version="10.0.301" PrivateAssets="All" />
-  </ItemGroup>
 
   <ItemGroup>
     <!-- Emits the tuple-arity StructuredTask I overloads (formerly StructuredConcurrency.TupleDestructuring.g.cs). -->
