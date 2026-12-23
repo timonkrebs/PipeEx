@@ -3,10 +3,7 @@ using static BunsenBurner.ArrangeActAssert;
 
 namespace PipeEx.Tests;
 
-// Characterization coverage for the StructuredTask chaining wrappers. The existing suite exercises
-// these paths only for cancellation (StructuredConcurrencyTests Test9-12) or not at all; these tests
-// pin success and fault-propagation behavior ahead of unifying the chaining core, including the
-// brand-new tuple -> StructuredTask helper (ChainStructuredToStructured).
+// How the stages of a pipe pass on results, failures and cancellations.
 public class StructuredConcurrencyChainingTests
 {
     [Fact]
