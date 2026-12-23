@@ -19,11 +19,10 @@ public static partial class StructuredConcurrency
     // that ignores its value, e.g. task.I(async _ => await NotifyAsync()), would take the task itself for the
     // value: it would start before the task has finished, and a failure of the task would get lost.
     // The I members of StructuredTask<T> do the same against the I of the PipeEx package.
+    // A Task becomes a pipe first, so that a stage works the same way on both.
     [OverloadResolutionPriority(2)]
-    public static async StructuredTask<TResult> I<TSource, TResult>(this Task<TSource> source, Func<TSource, TResult> func)
-    {
-        return await Completed(func(await source.ConfigureAwait(false))).ConfigureAwait(false);
-    }
+    public static StructuredTask<TResult> I<TSource, TResult>(this Task<TSource> source, Func<TSource, TResult> func)
+        => I(new StructuredTask<TSource>(source), func);
 
     [OverloadResolutionPriority(2)]
     public static StructuredTask<TResult> I<TSource, TResult>(this StructuredTask<TSource> source, Func<TSource, TResult> func)
@@ -34,14 +33,12 @@ public static partial class StructuredConcurrency
     }
 
     [OverloadResolutionPriority(2)]
-    public static async StructuredTask<TResult> I<TSource, TResult>(this Task<TSource> source, Func<TSource, Task<TResult>> func)
-    {
-        return await func(await source.ConfigureAwait(false)).ConfigureAwait(false);
-    }
+    public static StructuredTask<TResult> I<TSource, TResult>(this Task<TSource> source, Func<TSource, Task<TResult>> func)
+        => I(new StructuredTask<TSource>(source), func);
 
     [OverloadResolutionPriority(2)]
     public static StructuredTask<TResult> I<TSource, TResult>(this Task<TSource> source, Func<TSource, StructuredTask<TResult>> func)
-        => ChainStructuredToStructured(new StructuredTask<TSource>(source), func);
+        => I(new StructuredTask<TSource>(source), func);
 
     [OverloadResolutionPriority(2)]
     public static StructuredTask<TResult> I<TSource, TResult>(this StructuredTask<TSource> source, Func<TSource, Task<TResult>> func)
@@ -49,7 +46,10 @@ public static partial class StructuredConcurrency
 
     [OverloadResolutionPriority(2)]
     public static StructuredTask<TResult> I<TSource, TResult>(this StructuredTask<TSource> source, Func<TSource, StructuredTask<TResult>> func)
-        => ChainStructuredToStructured(source, func);
+    {
+        var outer = source.Continue();
+        return new StructuredTask<TResult>(ChainInnerStructured(outer, func), outer);
+    }
 
     // --- Cancellation-aware I overloads: flow the pipe's token into the running job --------------
     // These mirror the awaiting I overloads above, but hand the carried CancellationToken to the job so
@@ -65,31 +65,14 @@ public static partial class StructuredConcurrency
     // the source. C# compares priorities only within one class, which is why the generated tuple
     // overloads are part of this one.
 
-    // Value source: opens a pipe owning a fresh CancellationTokenSource and hands its token to the job.
+    // Value or Task source: becomes a pipe with a fresh CancellationTokenSource first.
     [OverloadResolutionPriority(-4)]
     public static StructuredTask<TResult> I<TSource, TResult>(this TSource source, Func<TSource, CancellationToken, Task<TResult>> func)
-    {
-        var cts = new CancellationTokenSource();
-        return new StructuredTask<TResult>(Run(), cts);
+        => I(new StructuredTask<TSource>(Task.FromResult(source)), func);
 
-        // async so a factory that throws synchronously faults the task (matching the awaiting value-source
-        // overload) rather than throwing from this chaining call.
-        async Task<TResult> Run() => await func(source, cts.Token).CheckedAwait(cts.Token).ConfigureAwait(false);
-    }
-
-    // Task source: awaits the source, then runs the cancellation-aware job under a fresh owned token.
     [OverloadResolutionPriority(-3)]
     public static StructuredTask<TResult> I<TSource, TResult>(this Task<TSource> source, Func<TSource, CancellationToken, Task<TResult>> func)
-    {
-        var cts = new CancellationTokenSource();
-        return new StructuredTask<TResult>(Run(cts.Token), cts);
-
-        async Task<TResult> Run(CancellationToken ct)
-        {
-            var s = await source.CheckedAwait(ct).ConfigureAwait(false);
-            return await func(s, ct).CheckedAwait(ct).ConfigureAwait(false);
-        }
-    }
+        => I(new StructuredTask<TSource>(source), func);
 
     // StructuredTask source: shares the carried token (ownership transfer), so the job observes the same
     // cancellation that flows along the chain and cancelling the chain interrupts it while it runs.
@@ -204,9 +187,8 @@ public static partial class StructuredConcurrency
     /// <summary>
     /// Waits for the end of <paramref name="inner"/>, a pipe that a function has returned to the pipe
     /// <paramref name="outer"/>, and passes the cancellation of the outer pipe on to it. The inner pipe may
-    /// ignore it (e.g. a plain async StructuredTask method whose body never observes its token) and complete
-    /// normally. The checkpoint after it still ends the outer pipe as canceled, matching the Task-returning
-    /// overloads.
+    /// ignore it, for example because it has already been disposed, and complete normally. The checkpoint
+    /// after it still ends the outer pipe as canceled, matching the Task-returning overloads.
     /// </summary>
     internal static async Task<TResult> RunInnerStructured<TResult>(StructuredTask<TResult> inner, StructuredTask? outer, CancellationToken ct)
     {
@@ -249,22 +231,6 @@ public static partial class StructuredConcurrency
         }
 
         return await RunInnerStructured(inner, source, ct).ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// Chains a StructuredTask-returning factory onto a <see cref="StructuredTask{T}"/> source, sharing
-    /// the source's <see cref="CancellationTokenSource"/> (with ownership transfer) rather than linking a
-    /// child source. Linked sources propagate cancellation one way only (parent to child), so a linked
-    /// chain could never cancel upstream stages: cancelling the returned pipe would leave a token-aware
-    /// upstream job running — and hang the pipe outright when that job only completes via its token.
-    /// Sharing keeps the whole pipe on one CancellationTokenSource, matching the Task-returning overloads.
-    /// Used by the <c>I</c> overloads that await a source and take a StructuredTask-returning function. A
-    /// <c>Task</c> source becomes a pipe of its own first.
-    /// </summary>
-    private static StructuredTask<TResult> ChainStructuredToStructured<TSource, TResult>(StructuredTask<TSource> source, Func<TSource, StructuredTask<TResult>> func)
-    {
-        var outer = source.Continue();
-        return new StructuredTask<TResult>(ChainInnerStructured(outer, func), outer);
     }
 
     // A value that Let starts belongs to the pipe from then on. Await joins it. Without an Await, later stages
@@ -385,9 +351,6 @@ public static partial class StructuredConcurrency
     [OverloadResolutionPriority(1)]
     public static StructuredDeferredTask<TSource, TDeferred> Let<TSource, TDeferred>(this StructuredTask<TSource> source, Func<TSource, StructuredTask<TDeferred>> func)
     {
-        // Share the source's CancellationTokenSource (with ownership transfer) instead of linking a
-        // child source: linking is one-way, so cancelling the returned chain could never reach the
-        // upstream stages (see ChainStructuredToStructured).
         source.CancellationTokenSource.Token.ThrowIfCancellationRequested();
         var outer = source.Continue();
         return new StructuredDeferredTask<TSource, TDeferred>(outer, ChainInnerStructured(outer, func, deferStart: true));

@@ -61,9 +61,10 @@ public abstract class StructuredConcurrencyTestBase
 
     // Every kind of stage that has the pipe of its function as its result, because its overload is not made for
     // pipes: Await has no other, and a generic method like Then hides the type of the function. All of them can
-    // be used several times and then continue the same source.
+    // be used several times. Then they continue the same source, except the one that starts with a Task.
     protected static Func<Func<StructuredTask<int>>, StructuredTask<StructuredTask<int>>>[] StagesWithAPipeAsResult()
     {
+        static StructuredTask<TResult> ThenAfterTask<T, TResult>(Task<T> task, Func<T, TResult> func) => task.I(func);
         static StructuredTask<TResult> Then<T, TResult>(StructuredTask<T> pipe, Func<T, TResult> func) => pipe.I(func);
         static StructuredTask<TResult> ThenPair<T1, T2, TResult>(StructuredTask<(T1, T2)> pipe, Func<T1, T2, TResult> func) => pipe.I(func);
 
@@ -73,6 +74,7 @@ public abstract class StructuredConcurrencyTestBase
         var longChain = 1.Let(() => Job()).Let(() => Job());
         return
         [
+            create => ThenAfterTask(Job(), _ => create()),
             create => Then(pipe, _ => create()),
             create => ThenPair(pair, (_, _) => create()),
             create => chain.Await((_, _) => create()),

@@ -105,14 +105,18 @@ public class StructuredTask<T> : StructuredTask, IDisposable
 
     internal StructuredTask(Task<T> task) : this(task, new CancellationTokenSource()) { }
 
-    internal StructuredTask(Task<T> task, CancellationTokenSource cancellationTokenSource, bool mustHandleDisposing = true) 
-        : base(cancellationTokenSource, mustHandleDisposing) { Task = task; }
+    // Every new pipe is created here. Like after each later stage, it observes a cancellation once its task has
+    // ended, because there does not have to be a later stage that does it.
+    internal StructuredTask(Task<T> task, CancellationTokenSource cancellationTokenSource)
+        : base(cancellationTokenSource) { Task = task.CheckedAwait(cancellationTokenSource.Token); }
 
     // The result of this stage alone. The next stage builds on it, so it runs alongside open Let values.
     internal Task<T> Task { get; }
 
     // A new pipe with the same result, for a stage whose function can return a pipe. The new pipe takes that
-    // one over. This pipe must not do that, because others can continue it too.
+    // one over. This pipe must not do that, because others can continue it too. As with every stage, both share
+    // one CancellationTokenSource. If the new one was only linked to it, cancelling the new pipe would not reach
+    // the stages before it, and the pipe would hang if one of them ends only through its token.
     internal StructuredTask<T> Continue() => new(Task, this);
 
     internal override Task RunInside(StructuredTask? outer, CancellationToken ct) => StructuredConcurrency.RunInnerStructured(this, outer, ct);

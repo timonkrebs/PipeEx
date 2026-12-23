@@ -140,14 +140,8 @@ public class StructuredConcurrencyAwaitedStagesTests : StructuredConcurrencyTest
     [InlineData(TaskStatus.Canceled)]
     public async Task StageWithAPipeAsResult_EndsLikeThatPipe(TaskStatus outcome)
     {
-        static StructuredTask<TResult> Then<T, TResult>(Task<T> task, Func<T, TResult> func) => task.I(func);
-
         var source = NewSource();
-        Task[] stages =
-        [
-            .. StagesWithAPipeAsResult().Select(stage => stage(() => Pipe(source.Task))),
-            Then(Job(), _ => Pipe(source.Task)),
-        ];
+        Task[] stages = [.. StagesWithAPipeAsResult().Select(stage => stage(() => Pipe(source.Task)))];
 
         Assert.All(stages, stage => Assert.False(stage.IsCompleted));
         End(source, outcome);
@@ -224,6 +218,81 @@ public class StructuredConcurrencyAwaitedStagesTests : StructuredConcurrencyTest
         foreach (var pipe in pipes)
             pipe.CancellationTokenSource.Cancel();
         await AssertAllEnd([.. pipes], TaskStatus.Canceled);
+    }
+
+    [Fact]
+    public async Task Cancel_BeforeAStageHasStarted_DoesNotStartIt()
+    {
+        var source = NewSource();
+        async Task<(int, int)> Pair() { var v = await source.Task; return (v, v); }
+        // A stage of your own. It decides itself whether it observes a cancellation at its end.
+        StructuredTask<int> OwnStage() => new(source.Task, Pipe(Job()));
+        var started = 0;
+        int Start() => Interlocked.Increment(ref started);
+        StructuredTask<int>[] pipes =
+        [
+            source.Task.I((int _) => Start()),
+            source.Task.I((int _) => Task.FromResult(Start())),
+            source.Task.I((int _) => Pipe(Task.FromResult(Start()))),
+            source.Task.I((int _, CancellationToken ct) => Task.FromResult(Start())),
+            Pair().I((a, b) => Start()),
+            Pair().I((a, b) => Task.FromResult(Start())),
+            Pair().I((a, b) => Pipe(Task.FromResult(Start()))),
+            Pair().I((a, b, ct) => Task.FromResult(Start())),
+            OwnStage().I(_ => Start()),
+            OwnStage().I(_ => Task.FromResult(Start())),
+            OwnStage().I(_ => Pipe(Task.FromResult(Start()))),
+            OwnStage().I((_, ct) => Task.FromResult(Start())),
+        ];
+
+        foreach (var pipe in pipes)
+            pipe.CancellationTokenSource.Cancel();
+        source.SetResult(1);
+
+        await AssertAllEnd([.. pipes], TaskStatus.Canceled);
+        Assert.Equal(0, started);
+    }
+
+    [Fact]
+    public async Task Cancel_WhileTheOnlyTaskOfAPipeIsRunning_EndsThePipeAsCanceledAfterIt()
+    {
+        static async StructuredTask<int> Wait(Task<int> task) => await task;
+
+        var work = NewSource();
+        StructuredTask<int>[] pipes =
+        [
+            Pipe(work.Task),
+            Wait(work.Task),
+            1.I(_ => work.Task),
+            1.I((_, ct) => work.Task),
+            1.I(_ => Pipe(work.Task)),
+            1.I(_ => Wait(work.Task)),
+            (1, 2).I((a, b) => work.Task),
+            Job().I((int _) => work.Task),
+            Job().I((int _, CancellationToken ct) => work.Task),
+            Job().I((int _) => Pipe(work.Task)),
+        ];
+        var let = work.Task.Let(() => Job());
+
+        foreach (var pipe in pipes)
+            pipe.CancellationTokenSource.Cancel();
+        let.CancellationTokenSource.Cancel();
+        Task[] ends = [.. pipes, let];
+        Assert.All(ends, end => Assert.False(end.IsCompleted));
+        work.SetResult(1);
+
+        await AssertAllEnd(ends, TaskStatus.Canceled);
+    }
+
+    [Fact]
+    public async Task Cancel_AfterTheEnd_KeepsTheResult()
+    {
+        StructuredTask<int>[] pipes = [Pipe(Job()), 1.I(_ => Job()), Job().I((int v) => v), Pipe(Job()).I(v => v)];
+
+        foreach (var pipe in pipes)
+            pipe.CancellationTokenSource.Cancel();
+
+        await AssertAllEnd([.. pipes], TaskStatus.RanToCompletion);
     }
 
     [Fact]

@@ -210,11 +210,11 @@ StructuredTask<int> task = x.I(FuncXAsync).I(FuncYAsync);
 task.CancellationTokenSource.Cancel();   // observed between pipeline stages
 ```
 
-By default the carried token is only *observed between stages*: a stage that is already running is
-awaited to completion before the next checkpoint throws. To let a running stage stop the moment
-cancellation is requested, take a `CancellationToken` as the stage's last parameter and pass it into the
-asynchronous work — PipeEx flows the pipe's own token in for you, so cancelling the chain interrupts
-whichever stage is in flight:
+By default the carried token is only *observed between stages* and at the end of the pipe: a stage that is
+already running is awaited to completion before the pipe ends as cancelled. To let a running stage stop
+the moment cancellation is requested, take a `CancellationToken` as the stage's last parameter and pass it
+into the asynchronous work — PipeEx flows the pipe's own token in for you, so cancelling the chain
+interrupts whichever stage is in flight:
 
 ```csharp
 StructuredTask<int> task = x.I((v, ct) => FetchAsync(v, ct))     // ct is the pipe's token
@@ -235,6 +235,9 @@ If a stage fits both with and without the token, PipeEx uses it without: `x.I(Fe
 `FetchAsync(v)` even when a `FetchAsync(v, ct)` exists too. Write `(v, ct) => FetchAsync(v, ct)` to pass
 the token on. Likewise, `(a, b) => …` on a two-element tuple means its two elements, unless `b` is used
 as a token.
+
+Cancelling a pipe also cancels the pipes that its stages have returned. If several pipes need the same result,
+share it as a `Task<T>`. Otherwise, cancelling one of them cancels it for all.
 
 #### Concurrent async-let with `Let` / `Await`
 
