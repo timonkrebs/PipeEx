@@ -80,12 +80,12 @@ public static partial class StructuredConcurrency
     public static StructuredTask<TResult> I<TSource, TResult>(this Task<TSource> source, Func<TSource, CancellationToken, Task<TResult>> func)
     {
         var cts = new CancellationTokenSource();
-        return new StructuredTask<TResult>(Run(), cts);
+        return new StructuredTask<TResult>(Run(cts.Token), cts);
 
-        async Task<TResult> Run()
+        async Task<TResult> Run(CancellationToken ct)
         {
-            var s = await source.CheckedAwait(cts.Token).ConfigureAwait(false);
-            return await func(s, cts.Token).CheckedAwait(cts.Token).ConfigureAwait(false);
+            var s = await source.CheckedAwait(ct).ConfigureAwait(false);
+            return await func(s, ct).CheckedAwait(ct).ConfigureAwait(false);
         }
     }
 
@@ -169,96 +169,62 @@ public static partial class StructuredConcurrency
         }
     }
 
-    /// <summary>
-    /// Links cancellation from <paramref name="cts"/> into the already-created
-    /// <paramref name="innerStructuredTask"/>, awaits it, and surfaces its result, cancellation or fault
-    /// on <paramref name="tcs"/>.
-    /// </summary>
-    private static async Task RunInnerStructured<TResult>(StructuredTask<TResult> innerStructuredTask, CancellationTokenSource cts, TaskCompletionSource<TResult> tcs)
+    // A pipe can be disposed while it is still running, for example by a method that declares it with "using"
+    // and returns it without awaiting it. It must still end the way it would have ended otherwise. Therefore,
+    // every stage reads its token when it is created: a disposed CancellationTokenSource no longer hands out
+    // its token, but one that has been read before still works. Its Cancel method throws as well, which must
+    // not get in the way either: a disposed pipe just cannot be cancelled any more.
+    private static void CancelUnlessDisposed(CancellationTokenSource cts)
     {
         try
         {
-            using var innerRegistration = cts.Token.Register(() => innerStructuredTask.CancellationTokenSource.Cancel());
-            var result = await innerStructuredTask.ConfigureAwait(false);
-            // The inner pipe may ignore the cancellation relayed into it (e.g. a plain async
-            // StructuredTask method whose body never observes its token) and complete normally; a chain
-            // whose CancellationTokenSource was cancelled must still complete as canceled, matching the
-            // trailing-checkpoint contract of the Task-returning overloads.
-            if (cts.IsCancellationRequested)
-                tcs.TrySetCanceled(cts.Token);
-            else
-                tcs.TrySetResult(result);
+            cts.Cancel();
         }
-        catch (OperationCanceledException)
+        catch (ObjectDisposedException)
         {
-            tcs.TrySetCanceled(innerStructuredTask.CancellationTokenSource.Token);
         }
-        catch (Exception ex)
-        {
-            tcs.TrySetException(ex);
-        }
+    }
+
+    /// <summary>
+    /// Waits for the end of <paramref name="inner"/>, a pipe that a function has returned to another pipe, and
+    /// passes the cancellation of that other pipe on to it. The inner pipe may ignore it (e.g. a plain async
+    /// StructuredTask method whose body never observes its token) and complete normally. The checkpoint after
+    /// it still ends the other pipe as canceled, matching the Task-returning overloads.
+    /// </summary>
+    private static async Task<TResult> RunInnerStructured<TResult>(StructuredTask<TResult> inner, CancellationToken ct)
+    {
+        using var registration = ct.Register(() => CancelUnlessDisposed(inner.CancellationTokenSource));
+        return await ((Task<TResult>)inner).CheckedAwait(ct).ConfigureAwait(false);
     }
 
     /// <summary>
     /// Shared worker behind the source-awaiting <c>... -&gt; StructuredTask</c> chains (the scalar and
     /// generated tuple <c>I</c> overloads and the <c>StructuredTask</c>-source <c>Let</c>): awaits
     /// <paramref name="source"/>, then — only if cancellation has not been requested — invokes
-    /// <paramref name="func"/> for the inner StructuredTask and runs it via <see cref="RunInnerStructured"/>.
-    /// Source or factory cancellation (including a factory that throws <see cref="OperationCanceledException"/>)
-    /// completes the task as canceled rather than faulted. When <paramref name="deferStart"/> is set the
+    /// <paramref name="func"/> for the inner StructuredTask and waits for it. If the source or the factory
+    /// is cancelled, the rest of the pipe is cancelled too. When <paramref name="deferStart"/> is set the
     /// worker yields before reading <paramref name="source"/>, so a deferred (<c>Let</c>) chain can still be
     /// cancelled at the call site before the factory runs even when the source has already completed; the
     /// awaiting <c>I</c> overloads leave it unset and start synchronously as before.
     /// </summary>
-    private static Task<TResult> ChainInnerStructured<TSource, TResult>(Task<TSource> source, Func<TSource, StructuredTask<TResult>> func, CancellationTokenSource cts, bool deferStart = false)
+    private static async Task<TResult> ChainInnerStructured<TSource, TResult>(Task<TSource> source, Func<TSource, StructuredTask<TResult>> func, CancellationTokenSource cts, bool deferStart = false)
     {
-        var tcs = new TaskCompletionSource<TResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ct = cts.Token;
+        if (deferStart)
+            await Task.Yield();
 
-        var impl = async () =>
+        StructuredTask<TResult> inner;
+        try
         {
-            if (deferStart)
-                await Task.Yield();
+            inner = func(await source.CheckedAwait(ct).ConfigureAwait(false));
+        }
+        catch (OperationCanceledException)
+        {
+            CancelUnlessDisposed(cts);
+            throw;
+        }
 
-            TSource value;
-            try
-            {
-                value = await source.ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                cts.Cancel();
-                tcs.TrySetCanceled(cts.Token);
-                return;
-            }
-            catch (Exception ex)
-            {
-                tcs.TrySetException(ex);
-                return;
-            }
-
-            StructuredTask<TResult> innerStructuredTask;
-            try
-            {
-                cts.Token.ThrowIfCancellationRequested();
-                innerStructuredTask = func(value);
-            }
-            catch (OperationCanceledException)
-            {
-                cts.Cancel();
-                tcs.TrySetCanceled(cts.Token);
-                return;
-            }
-            catch (Exception ex)
-            {
-                tcs.TrySetException(ex);
-                return;
-            }
-
-            await RunInnerStructured(innerStructuredTask, cts, tcs).ConfigureAwait(false);
-        };
-        impl();
-
-        return tcs.Task;
+        return await RunInnerStructured(inner, ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -390,11 +356,9 @@ public static partial class StructuredConcurrency
     {
         // Invoke the factory eagerly so its synchronous exceptions surface at the Let call site, matching
         // the Task-returning value-source Let overload.
-        var innerStructuredTask = func(source);
+        var inner = func(source);
         var cts = new CancellationTokenSource();
-        var tcs = new TaskCompletionSource<TDeferred>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _ = RunInnerStructured(innerStructuredTask, cts, tcs);
-        return new StructuredDeferredTask<TSource, TDeferred>(Completed(source), tcs.Task, cts);
+        return new StructuredDeferredTask<TSource, TDeferred>(Completed(source), RunInnerStructured(inner, cts.Token), cts);
     }
 
     [OverloadResolutionPriority(1)]

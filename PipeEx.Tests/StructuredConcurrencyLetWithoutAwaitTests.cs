@@ -7,63 +7,14 @@ namespace Consumer.Tests;
 
 // A value that Let has started belongs to the pipe, even if no Await joins it: later stages do not wait for
 // it, but the pipe ends only when the value is there, and fails if it fails.
-public class StructuredConcurrencyLetWithoutAwaitTests
+public class StructuredConcurrencyLetWithoutAwaitTests : StructuredConcurrencyTestBase
 {
-    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
-
-    private static StructuredTask<T> Pipe<T>(Task<T> source) => new(source, CancellationToken.None);
-
-    private static Task<int> Job() => Task.FromResult(1);
-
-    private static async Task<int> FailAsync(string message = "boom")
-    {
-        await Task.Yield();
-        throw new InvalidOperationException(message);
-    }
-
-    // Every kind of Let: on a value, on a pipe and on a chain that already has a value.
-    private static StructuredTask<int>[] Lets(Func<Task<int>> job) =>
-    [
-        1.Let(() => job()),
-        1.Let(_ => job()),
-        1.Let((_, ct) => job()),
-        1.Let(_ => Pipe(job())),
-        1.Let(_ => 2.Let(() => job())),
-        Pipe(Job()).Let(() => job()),
-        Pipe(Job()).Let(_ => job()),
-        Pipe(Job()).Let((_, ct) => job()),
-        Pipe(Job()).Let(_ => Pipe(job())),
-        1.Let(() => Job()).Let(() => job()),
-        1.Let(() => Job()).Let(_ => job()),
-        1.Let(() => Job()).Let((_, ct) => job()),
-        1.Let(() => Job()).Let(_ => Pipe(job())),
-    ];
-
-    // Everything that can follow a pipe. Here, Await only joins the values of the Lets after the pipe.
-    private static StructuredTask<int>[] Continue(StructuredTask<int> pipe) =>
-    [
-        pipe.I(v => v),
-        pipe.I(v => Task.FromResult(v)),
-        pipe.I((v, ct) => Task.FromResult(v)),
-        pipe.I(v => Pipe(Task.FromResult(v))),
-        pipe.I(v => (v, v)).I((a, b) => a + b),
-        pipe.I(v => (v, v)).I((a, b) => Task.FromResult(a + b)),
-        pipe.I(v => (v, v)).I((a, b, ct) => Task.FromResult(a + b)),
-        pipe.I(v => (v, v)).I((a, b) => Pipe(Task.FromResult(a + b))),
-        pipe.Let(() => Job()).Await((a, b) => a + b),
-        pipe.Let(_ => Job()).Await((a, b) => a + b),
-        pipe.Let((_, ct) => Job()).Await((a, b) => a + b),
-        pipe.Let(_ => Pipe(Job())).Await((a, b) => a + b),
-        pipe.Let(() => Job()).Let(() => Job()).Await((a, b, c) => a + b + c),
-    ];
-
     [Fact]
     public async Task FailureOfTheLetValue_FailsThePipe()
     {
         StructuredTask<int>[] pipes = [.. Lets(() => FailAsync()), .. Continue(1.Let(() => FailAsync()))];
 
-        await Assert.AllAsync(pipes, pipe =>
-            Assert.ThrowsAsync<InvalidOperationException>(() => ((Task<int>)pipe).WaitAsync(Timeout)));
+        await AssertAllEnd([.. pipes], TaskStatus.Faulted);
     }
 
     [Fact]
@@ -112,8 +63,7 @@ public class StructuredConcurrencyLetWithoutAwaitTests
             1.Let(_ => Failing()).Await((a, b) => a + b),
             Pipe(Job()).Let(_ => Failing()).Await((a, b) => a + b),
         ];
-        await Assert.AllAsync(pipes, pipe =>
-            Assert.ThrowsAsync<InvalidOperationException>(() => ((Task<int>)pipe).WaitAsync(Timeout)));
+        await AssertAllEnd([.. pipes], TaskStatus.Faulted);
     }
 
     [Fact]
@@ -149,8 +99,7 @@ public class StructuredConcurrencyLetWithoutAwaitTests
             let.CancellationTokenSource.Cancel();
         Assert.All(pipes, pipe => Assert.False(pipe.IsCompleted));
         letValue.SetResult(1);
-        await Assert.AllAsync(pipes, pipe =>
-            Assert.ThrowsAnyAsync<OperationCanceledException>(() => pipe.WaitAsync(Timeout)));
+        await AssertAllEnd(pipes, TaskStatus.Canceled);
 
         // This one takes the token, so it can stop early.
         var interruptible = 1.Let(async (v, ct) => { await Task.Delay(System.Threading.Timeout.Infinite, ct); return v; }).I(v => v);

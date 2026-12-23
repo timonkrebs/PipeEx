@@ -133,12 +133,13 @@ public class StructuredConcurrencyChainingTests
         .Assert(async r => await Assert.ThrowsAsync<InvalidOperationException>(async () => await r));
 
     // A scalar Task -> StructuredTask factory that synchronously throws OperationCanceledException must
-    // complete the wrapper as a canceled task (not faulted), matching the source-cancellation paths.
+    // complete the wrapper as a canceled task (not faulted), matching the source-cancellation paths. The
+    // original exception surfaces, as it does for a Task-returning factory.
     [Fact]
     public async Task TaskSource_StructuredTaskFactoryThrowsOce_CompletesAsCanceledTask()
     {
         var structuredTask = Task.FromResult(5).I(CanceledStructuredFactory);
-        await Assert.ThrowsAsync<TaskCanceledException>(async () => await structuredTask);
+        await Assert.ThrowsAsync<OperationCanceledException>(async () => await structuredTask);
         Assert.True(((Task<int>)structuredTask).IsCanceled);
     }
 

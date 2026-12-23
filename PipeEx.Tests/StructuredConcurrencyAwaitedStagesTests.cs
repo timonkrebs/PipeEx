@@ -8,18 +8,8 @@ namespace Consumer.Tests;
 // A stage must not start before the one before it has finished, and it must not be left running, or its
 // failure gets lost. A function that ignores its value is the difficult case: it fits the task just as well
 // as the result of the task, and with both packages imported it fits the I of PipeEx too.
-public class StructuredConcurrencyAwaitedStagesTests
+public class StructuredConcurrencyAwaitedStagesTests : StructuredConcurrencyTestBase
 {
-    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
-
-    private static StructuredTask<T> Pipe<T>(Task<T> source) => new(source, CancellationToken.None);
-
-    private static async Task<int> FailAsync()
-    {
-        await Task.Yield();
-        throw new InvalidOperationException("boom");
-    }
-
     // One stage for each kind of function. All of them ignore their value.
     private static Task[] NextStages(StructuredTask<int> pipe, Action started) =>
     [
@@ -147,8 +137,6 @@ public class StructuredConcurrencyAwaitedStagesTests
     [Fact]
     public async Task Let_OnATask_AwaitPropagatesTheFailureOfThatTask()
     {
-        static Task<int> Job() => Task.FromResult(1);
-
         // The projections ignore the source, so only Await itself can notice that it failed.
         Task[] chains =
         [
@@ -176,6 +164,34 @@ public class StructuredConcurrencyAwaitedStagesTests
         await Task.Delay(50);
         Task joined = failingDeferred.Await((_, d) => d);
         await Assert.ThrowsAsync<InvalidOperationException>(() => joined.WaitAsync(Timeout));
+    }
+
+    [Fact]
+    public async Task Cancel_ReachesTheJobOfAPipeThatAStageHasReturned()
+    {
+        var started = 0;
+        StructuredTask<int> Inner() => 1.I(async (v, ct) =>
+        {
+            Interlocked.Increment(ref started);
+            await Task.Delay(System.Threading.Timeout.Infinite, ct);
+            return v;
+        });
+        StructuredTask<int>[] pipes =
+        [
+            Job().I((int _) => Inner()),
+            Pipe(Job()).I(_ => Inner()),
+            Pipe(Task.FromResult((1, 2))).I((a, b) => Inner()),
+            1.Let(_ => Inner()),
+            Pipe(Job()).Let(_ => Inner()),
+            1.Let(() => Job()).Let(_ => Inner()),
+        ];
+        for (var i = 0; i < 1000 && Volatile.Read(ref started) < pipes.Length; i++)
+            await Task.Delay(10);
+        Assert.Equal(pipes.Length, started);
+
+        foreach (var pipe in pipes)
+            pipe.CancellationTokenSource.Cancel();
+        await AssertAllEnd([.. pipes], TaskStatus.Canceled);
     }
 
     [Fact]

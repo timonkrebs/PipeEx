@@ -268,7 +268,8 @@ x.Let(() => LoadAAsync(x))   // runs alongside FuncXAsync
 ```
 
 > This package is pre-release. A chain holds a `CancellationTokenSource`; dispose the final
-> `StructuredTask<T>` (for example with `using`) when you need deterministic cleanup.
+> `StructuredTask<T>` (for example with `using`) when you need deterministic cleanup. Await it first: a
+> pipe that is disposed while it is still running goes on to its end, but can no longer be cancelled.
 
 ## Planned Features
 

@@ -165,10 +165,11 @@ public sealed class TupleDestructuringGenerator : IIncrementalGenerator
             sb.AppendLine($"    public static StructuredTask<TResult> I<{ty}, TResult>(this Task<({ty})> s, Func<{ty}, CancellationToken, Task<TResult>> func)");
             sb.AppendLine("    {");
             sb.AppendLine("        var cts = new CancellationTokenSource();");
+            sb.AppendLine("        var ct = cts.Token;");
             sb.AppendLine("        var impl = async () =>");
             sb.AppendLine("        {");
-            sb.AppendLine("            var source = await s.CheckedAwait(cts.Token).ConfigureAwait(false);");
-            sb.AppendLine($"            return await func({tv}, cts.Token).CheckedAwait(cts.Token).ConfigureAwait(false);");
+            sb.AppendLine("            var source = await s.CheckedAwait(ct).ConfigureAwait(false);");
+            sb.AppendLine($"            return await func({tv}, ct).CheckedAwait(ct).ConfigureAwait(false);");
             sb.AppendLine("        };");
             sb.AppendLine("        return new StructuredTask<TResult>(impl(), cts);");
             sb.AppendLine("    }");
