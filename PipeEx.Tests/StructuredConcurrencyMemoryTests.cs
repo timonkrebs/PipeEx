@@ -16,14 +16,25 @@ public class StructuredConcurrencyMemoryTests : StructuredConcurrencyTestBase
         const int steps = 10_000;
         for (var i = 0; i < 100; i++)
             await step();
-        var before = GC.GetTotalMemory(forceFullCollection: true);
+        var before = SizeOfAllObjects();
 
         for (var i = 0; i < steps; i++)
             await step();
 
-        var bytesPerStep = (GC.GetTotalMemory(forceFullCollection: true) - before) / steps;
+        var bytesPerStep = (SizeOfAllObjects() - before) / steps;
         GC.KeepAlive(step);
         Assert.True(bytesPerStep < 20, $"Each step leaves {bytesPerStep} bytes behind.");
+    }
+
+    // GC.GetTotalMemory is not exact enough: with the segment-based GC, which .NET 9 uses on macOS, it can change
+    // by 1 MB although the objects stay the same.
+    private static long SizeOfAllObjects()
+    {
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        var info = GC.GetGCMemoryInfo(GCKind.FullBlocking);
+        return info.HeapSizeBytes - info.FragmentedBytes;
     }
 
     [Fact]
