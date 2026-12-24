@@ -2,6 +2,9 @@ using System.Runtime.CompilerServices;
 
 namespace PipeEx.StructuredConcurrency;
 
+/// <summary>
+/// What all pipes have in common, whatever the type of their result: how they are cancelled and disposed.
+/// </summary>
 public abstract class StructuredTask
 {
     internal bool MustHandleDisposing { get; set; }
@@ -12,8 +15,18 @@ public abstract class StructuredTask
 
     internal Disposal Disposal { get; }
 
+    /// <summary>
+    /// Cancels all stages of the pipe, and the pipes that they have returned. A stage that is already running is only
+    /// interrupted if its function takes the token of the pipe. Otherwise the pipe waits for it, and then ends as
+    /// cancelled.
+    /// </summary>
     public CancellationTokenSource CancellationTokenSource { get; }
 
+    /// <summary>Creates a pipe that <paramref name="cancellationTokenSource"/> cancels.</summary>
+    /// <param name="cancellationTokenSource">The source that all stages of the pipe share.</param>
+    /// <param name="mustHandleDisposing">
+    /// Whether <see cref="Dispose"/> disposes <paramref name="cancellationTokenSource"/>.
+    /// </param>
     public StructuredTask(CancellationTokenSource cancellationTokenSource, bool mustHandleDisposing = true)
     {
         MustHandleDisposing = mustHandleDisposing;
@@ -33,6 +46,11 @@ public abstract class StructuredTask
         MustHandleDisposing = true;
     }
 
+    /// <summary>
+    /// Disposes the <see cref="CancellationTokenSource"/> and everything else that the pipe holds. Only its last stage
+    /// does this, so dispose the final pipe, and await it first: a pipe that is still running goes on to its end, but
+    /// can no longer be cancelled.
+    /// </summary>
     public void Dispose()
     {
         if (!MustHandleDisposing)
@@ -89,13 +107,26 @@ internal sealed class Disposal
     public void Run() => StructuredConcurrency.RunWithEnoughStack(disposed.Cancel);
 }
 
+/// <summary>
+/// An asynchronous pipe. It can be awaited like a <see cref="Task{TResult}"/>, and an <c>async</c> method can return
+/// it. All of its stages share one <see cref="StructuredTask.CancellationTokenSource"/>.
+/// </summary>
+/// <typeparam name="T">The type of the result.</typeparam>
 [AsyncMethodBuilder(typeof(AsyncStructuredTaskMethodBuilder<>))]
 public class StructuredTask<T> : StructuredTask, IDisposable
 {
     private Task<T>? completion;
 
+    /// <summary>
+    /// Continues <paramref name="previousTask"/> with the result of <paramref name="task"/>. The new pipe shares its
+    /// <see cref="StructuredTask.CancellationTokenSource"/>, and is the one to dispose from now on.
+    /// </summary>
     public StructuredTask(Task<T> task, StructuredTask previousTask) : base(previousTask) { Task = task; }
 
+    /// <summary>
+    /// Starts a pipe with <paramref name="task"/> that <paramref name="cancellationToken"/> cancels, too. Always
+    /// dispose the final pipe: otherwise, a part of it stays in memory for as long as the source of that token lives.
+    /// </summary>
     public StructuredTask(Task<T> task, CancellationToken cancellationToken)
         : this(task, CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
     {
@@ -146,30 +177,35 @@ public class StructuredTask<T> : StructuredTask, IDisposable
         }
     }
 
+    /// <summary>Awaits the end of the pipe: its last stage, and every value that <c>Let</c> has added.</summary>
     public TaskAwaiter<T> GetAwaiter() => Completion.GetAwaiter();
 
-    /// <summary>
-    /// Configures how awaits on this task are performed, delegating to the underlying <see cref="System.Threading.Tasks.Task{T}"/>.
-    /// </summary>
+    /// <summary>Configures how the end of the pipe is awaited, see <see cref="GetAwaiter"/>.</summary>
     /// <param name="continueOnCapturedContext">true to attempt to marshal the continuation back to the original context captured; otherwise, false.</param>
     public ConfiguredTaskAwaitable<T> ConfigureAwait(bool continueOnCapturedContext) => Completion.ConfigureAwait(continueOnCapturedContext);
 
+    /// <summary>
+    /// Converts the pipe to a task that completes at the end of the pipe, see <see cref="GetAwaiter"/>.
+    /// </summary>
     public static implicit operator Task<T>(StructuredTask<T> structuredTask) => structuredTask.Completion;
 
     // The I overloads for a pipe are members too, because C# only considers extension methods when no member
     // fits. With the extension methods alone, a stage that ignores its value, e.g. pipe.I(_ => NotifyAsync()),
     // also fits the I of the PipeEx package, which would start it without waiting for this pipe.
 
-    /// <summary>Applies <paramref name="func"/> to the result of this pipe as its next stage.</summary>
+    /// <inheritdoc cref="StructuredConcurrency.I{TSource, TResult}(StructuredTask{TSource}, Func{TSource, TResult})"/>
     public StructuredTask<TResult> I<TResult>(Func<T, TResult> func) => StructuredConcurrency.I(this, func);
 
-    /// <inheritdoc cref="I{TResult}(Func{T, TResult})"/>
+    /// <inheritdoc cref="StructuredConcurrency.I{TSource, TResult}(StructuredTask{TSource}, Func{TSource, Task{TResult}})"/>
     public StructuredTask<TResult> I<TResult>(Func<T, Task<TResult>> func) => StructuredConcurrency.I(this, func);
 
-    /// <inheritdoc cref="I{TResult}(Func{T, TResult})"/>
+    /// <inheritdoc cref="StructuredConcurrency.I{TSource, TResult}(StructuredTask{TSource}, Func{TSource, StructuredTask{TResult}})"/>
     public StructuredTask<TResult> I<TResult>(Func<T, StructuredTask<TResult>> func) => StructuredConcurrency.I(this, func);
 }
 
+/// <summary>A pipe with a value that <c>Let</c> has added. <c>Await</c> joins it with the result.</summary>
+/// <typeparam name="T">The type of the result.</typeparam>
+/// <typeparam name="TDeferred">The type of the value.</typeparam>
 public class StructuredDeferredTask<T, TDeferred> : StructuredTask<T>
 {
     internal readonly Task<TDeferred> deferredTask1;
@@ -187,6 +223,10 @@ public class StructuredDeferredTask<T, TDeferred> : StructuredTask<T>
         : base(task, previousTask) { this.deferredTask1 = deferredTask1; }
 }
 
+/// <summary>A pipe with two values that <c>Let</c> has added. <c>Await</c> joins them with the result.</summary>
+/// <typeparam name="T">The type of the result.</typeparam>
+/// <typeparam name="TDeferred1">The type of the first value.</typeparam>
+/// <typeparam name="TDeferred2">The type of the second value.</typeparam>
 public class StructuredDeferredTask<T, TDeferred1, TDeferred2> : StructuredDeferredTask<T, TDeferred1>
 {
     internal readonly Task<TDeferred2> deferredTask2;
@@ -209,31 +249,39 @@ public struct AsyncStructuredTaskMethodBuilder<T>
 {
     private AsyncTaskMethodBuilder<T> _builder;
 
+    /// <summary>Creates an instance of this builder.</summary>
     public static AsyncStructuredTaskMethodBuilder<T> Create() => default;
 
+    /// <inheritdoc cref="AsyncTaskMethodBuilder{TResult}.Start{TStateMachine}(ref TStateMachine)"/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Start<TStateMachine>(ref TStateMachine stateMachine) where TStateMachine : IAsyncStateMachine =>
         _builder.Start(ref stateMachine);
 
+    /// <inheritdoc cref="AsyncTaskMethodBuilder{TResult}.SetStateMachine(IAsyncStateMachine)"/>
     public void SetStateMachine(IAsyncStateMachine stateMachine) =>
         _builder.SetStateMachine(stateMachine);
 
+    /// <inheritdoc cref="AsyncTaskMethodBuilder{TResult}.SetResult(TResult)"/>
     public void SetResult(T result) =>
         _builder.SetResult(result);
 
+    /// <inheritdoc cref="AsyncTaskMethodBuilder{TResult}.SetException(Exception)"/>
     public void SetException(Exception exception) =>
         _builder.SetException(exception);
 
+    /// <inheritdoc cref="AsyncTaskMethodBuilder{TResult}.AwaitOnCompleted{TAwaiter, TStateMachine}(ref TAwaiter, ref TStateMachine)"/>
     public void AwaitOnCompleted<TAwaiter, TStateMachine>(ref TAwaiter awaiter, ref TStateMachine stateMachine)
         where TAwaiter : INotifyCompletion
         where TStateMachine : IAsyncStateMachine =>
         _builder.AwaitOnCompleted(ref awaiter, ref stateMachine);
 
+    /// <inheritdoc cref="AsyncTaskMethodBuilder{TResult}.AwaitUnsafeOnCompleted{TAwaiter, TStateMachine}(ref TAwaiter, ref TStateMachine)"/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void AwaitUnsafeOnCompleted<TAwaiter, TStateMachine>(ref TAwaiter awaiter, ref TStateMachine stateMachine)
         where TAwaiter : ICriticalNotifyCompletion
         where TStateMachine : IAsyncStateMachine =>
         _builder.AwaitUnsafeOnCompleted(ref awaiter, ref stateMachine);
 
+    /// <inheritdoc cref="AsyncTaskMethodBuilder{TResult}.Task"/>
     public StructuredTask<T> Task => new StructuredTask<T>(_builder.Task);
 }
