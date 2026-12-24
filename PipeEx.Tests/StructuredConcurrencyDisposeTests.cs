@@ -217,7 +217,7 @@ public class StructuredConcurrencyDisposeTests : StructuredConcurrencyTestBase
         Task.FromResult((1, 2)).I((a, b) => create()),
         Pipe(Task.FromResult((1, 2))).I((a, b) => create()),
         1.Let(_ => create()).Await((_, value) => value),
-        1.Let(_ => 2.Let(_ => create())).Await((_, value) => value),
+        1.Let(_ => 2.Let(_ => create()).Await((_, value) => value)).Await((_, value) => value),
         Pipe(Job()).Let(_ => create()).Await((_, value) => value),
         1.Let(() => Job()).Let(_ => create()).Await((_, _, value) => value),
         Job().I((int _) => Pipe(Job()).I(_ => create())).I(value => value),

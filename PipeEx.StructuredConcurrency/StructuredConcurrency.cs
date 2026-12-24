@@ -425,16 +425,6 @@ public static partial class StructuredConcurrency
     }
 
     /// <summary>
-    /// Starts a pipe with <paramref name="source"/> and adds a value to it: the pipe that <paramref name="func"/>
-    /// returns runs alongside the stages, and <c>Await</c> joins the value that it has from its own <c>Let</c>.
-    /// Cancelling the pipe also cancels the returned one.
-    /// </summary>
-    /// <inheritdoc cref="Let{TSource, TDeferred}(TSource, Func{Task{TDeferred}})"/>
-    // Await also waits for the returned chain's own source, so a failure there is not lost.
-    public static StructuredDeferredTask<TSource, TDeferred> Let<TSource, TSource2, TDeferred>(this TSource source, Func<TSource, StructuredDeferredTask<TSource2, TDeferred>> func)
-        => source.Let(s => (StructuredTask<TDeferred>)func(s).Await((_, deferred) => deferred));
-
-    /// <summary>
     /// Awaits the source and the deferred result and projects them with <paramref name="func"/>.
     /// </summary>
     /// <typeparam name="TSource">The type of the source object.</typeparam>
