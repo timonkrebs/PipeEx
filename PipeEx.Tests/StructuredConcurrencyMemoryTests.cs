@@ -76,7 +76,7 @@ public class StructuredConcurrencyMemoryTests : StructuredConcurrencyTestBase
         }
 
         var pipe = Pipe(Job());
-        await AssertLeavesNothingBehind(async () => await (pipe = pipe.Let(_ => LoadAsync()).Await((v, _) => v)));
+        await AssertLeavesNothingBehind(async () => await (pipe = pipe.Let(_ => LoadAsync()).I((v, _) => v)));
     }
 
     [Fact]
@@ -86,7 +86,7 @@ public class StructuredConcurrencyMemoryTests : StructuredConcurrencyTestBase
         static (StructuredTask<int>, WeakReference) Create()
         {
             var value = new object();
-            return (1.Let(() => Task.FromResult(value)).Await((v, _) => v).I(v => v), new WeakReference(value));
+            return (1.Let(() => Task.FromResult(value)).I((v, _) => v).I(v => v), new WeakReference(value));
         }
 
         var (pipe, value) = Create();

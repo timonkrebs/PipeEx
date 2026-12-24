@@ -63,15 +63,15 @@ public class StructuredConcurrencyChainingTests
         });
 
     [Fact]
-    public Task LetAwait_DeferredFaultPropagates() =>
+    public Task Let_DeferredFaultPropagates() =>
         Arrange(() => 1)
-        .Act(x => x.Let(() => ThrowAsync()).Await((s, d) => s + d))
+        .Act(x => x.Let(() => ThrowAsync()).I((s, d) => s + d))
         .Assert(async r => await Assert.ThrowsAsync<InvalidOperationException>(async () => await r));
 
     [Fact]
     public Task Let_StructuredTaskSource_AsyncFunc_Success() =>
         Arrange(() => new StructuredTask<int>(Task.FromResult(5), CancellationToken.None))
-        .Act(s => s.Let(v => Task.FromResult(v * 2)).Await((src, d) => src + d))
+        .Act(s => s.Let(v => Task.FromResult(v * 2)).I((src, d) => src + d))
         .Assert(async r => Assert.Equal(15, await r));
 
     // Regression: a source-arg Let chained onto a deferred task must keep the earlier deferred.
@@ -80,7 +80,7 @@ public class StructuredConcurrencyChainingTests
     [Fact]
     public Task Let_DeferredChain_SourceArgFunc_PreservesIntermediateDeferred() =>
         Arrange(() => 1)
-        .Act(x => x.Let(() => Task.FromResult(10)).Let(v => Task.FromResult(v + 100)).Await((src, a, b) => src + a + b))
+        .Act(x => x.Let(() => Task.FromResult(10)).Let(v => Task.FromResult(v + 100)).I((src, a, b) => src + a + b))
         .Assert(async r => Assert.Equal(112, await r));
 
     // The same must hold for a StructuredTask-returning factory: without its own deferred-source
@@ -89,15 +89,15 @@ public class StructuredConcurrencyChainingTests
     [Fact]
     public Task Let_DeferredChain_StructuredFactory_PreservesIntermediateDeferred() =>
         Arrange(() => 1)
-        .Act(x => x.Let(() => Task.FromResult(10)).Let(v => StructuredPlus100(v)).Await((src, a, b) => src + a + b))
+        .Act(x => x.Let(() => Task.FromResult(10)).Let(v => StructuredPlus100(v)).I((src, a, b) => src + a + b))
         .Assert(async r => Assert.Equal(112, await r));
 
-    // A third Let does not compile. The error message promises that an Await before it helps.
+    // A third Let does not compile. The error message promises that a stage before it helps.
     [Fact]
-    public Task Let_AfterAwait_AddsNewValues() =>
+    public Task Let_AfterAStageHasTakenTheValues_AddsNewOnes() =>
         Arrange(() => 1)
-        .Act(x => x.Let(() => Task.FromResult(10)).Let(() => Task.FromResult(100)).Await((src, a, b) => src + a + b)
-            .Let(() => Task.FromResult(1000)).Let(v => Task.FromResult(v * 10)).Await((src, c, d) => src + c + d))
+        .Act(x => x.Let(() => Task.FromResult(10)).Let(() => Task.FromResult(100)).I((src, a, b) => src + a + b)
+            .Let(() => Task.FromResult(1000)).Let(v => Task.FromResult(v * 10)).I((src, c, d) => src + c + d))
         .Assert(async r => Assert.Equal(111 + 1000 + 1110, await r));
 
     // A deferred Let must thread the source's CancellationTokenSource into the extended chain (rather
@@ -120,7 +120,7 @@ public class StructuredConcurrencyChainingTests
 
         var chain = new StructuredTask<int>(sourceTcs.Task, CancellationToken.None)
             .Let(v => { deferredStarted = true; return Task.FromResult(v + 1); })
-            .Await((s, d) => s + d);
+            .I((s, d) => s + d);
 
         chain.CancellationTokenSource.Cancel();
         sourceTcs.SetResult(5);
@@ -129,12 +129,12 @@ public class StructuredConcurrencyChainingTests
         Assert.False(deferredStarted);
     }
 
-    // Await observes every deferred result even when the projection discards one, so a fault in a
+    // A stage waits for every deferred result even when its function discards one, so a fault in a
     // discarded deferred still surfaces.
     [Fact]
-    public Task LetAwait_ObservesFaultInDiscardedDeferred() =>
+    public Task Let_FaultInDiscardedDeferredPropagates() =>
         Arrange(() => 1)
-        .Act(x => x.Let(() => Task.FromResult(10)).Let(() => ThrowAsync()).Await((s, a, _) => s + a))
+        .Act(x => x.Let(() => Task.FromResult(10)).Let(() => ThrowAsync()).I((s, a, _) => s + a))
         .Assert(async r => await Assert.ThrowsAsync<InvalidOperationException>(async () => await r));
 
     // A scalar Task -> StructuredTask factory that synchronously throws OperationCanceledException must
@@ -164,7 +164,7 @@ public class StructuredConcurrencyChainingTests
 
         var chain = new StructuredTask<int>(sourceTcs.Task, CancellationToken.None)
             .Let(v => { factoryRan = true; return new StructuredTask<int>(Task.FromResult(v + 1), CancellationToken.None); })
-            .Await((s, d) => s + d);
+            .I((s, d) => s + d);
 
         chain.CancellationTokenSource.Cancel();
         sourceTcs.SetResult(5);

@@ -10,7 +10,7 @@ public class AsyncLetTests
         Arrange(() => 2)
         .Act<int, int>(x =>
             x.Let(() => Task.FromResult(10))
-            .Await((x, y) => x * y))
+            .I((x, y) => x * y))
         .Assert(r => Assert.Equal(20, r));
 
     [Fact]
@@ -19,7 +19,7 @@ public class AsyncLetTests
         .Act<int, int>(x =>
             x.Let(() => Task.FromResult(10))
             .Let(() => Task.FromResult(2))
-            .Await((x, y, z) => x * y * z))
+            .I((x, y, z) => x * y * z))
         .Assert(r => Assert.Equal(20, r));
 
     [Fact]
@@ -28,7 +28,7 @@ public class AsyncLetTests
         .Act<int, int>(x =>
             x.Let(() => Task.FromResult(10))
             .Let(() => Task.FromResult(2))
-            .Await((x, y, _z) => x * y))
+            .I((x, y, _z) => x * y))
         .Assert(r => Assert.Equal(10, r));
 
     [Fact]
@@ -37,7 +37,7 @@ public class AsyncLetTests
         .Act<int, int>(x =>
             x.Let(() => Task.FromResult(10))
             .Let(() => Task.FromResult(2))
-            .Await((x, _y, z) => x * z))
+            .I((x, _y, z) => x * z))
         .Assert(r => Assert.Equal(2, r));
 
     // Parameters whose names merely start with '_' are ordinary parameters that carry their
@@ -48,7 +48,7 @@ public class AsyncLetTests
         .Act<int, int>(x =>
             x.Let(() => Task.FromResult(10))
             .Let(() => Task.FromResult(2))
-            .Await((x, _y, _z) => x * _y * _z))
+            .I((x, _y, _z) => x * _y * _z))
         .Assert(r => Assert.Equal(20, r));
 
     [Fact]
@@ -57,7 +57,7 @@ public class AsyncLetTests
         .Act<int, int>(x =>
             x.Let(() => Task.FromResult(10))
             .Let(() => Task.FromResult(2))
-            .Await((x, _y, _z) => x + _y + _z))
+            .I((x, _y, _z) => x + _y + _z))
         .Assert(r => Assert.Equal(13, r));
 
     [Fact]
@@ -66,7 +66,7 @@ public class AsyncLetTests
         .Act<int, int>(x =>
             x.Let(() => Task.FromResult(10))
             .Let(() => Task.FromResult(2))
-            .Await((x,
+            .I((x,
             _,
 
             _) => x))
@@ -78,7 +78,7 @@ public class AsyncLetTests
         .Act<int, int>(x =>
             x.Let(() => Task.FromResult(10))
             .Let(() => Task.FromResult(2))
-            .Await((_x, y, z) => z * y))
+            .I((_x, y, z) => z * y))
         .Assert(r => Assert.Equal(20, r));
 
     [Fact]
@@ -87,7 +87,7 @@ public class AsyncLetTests
         .Act(x =>
             x.Let(src =>
                 new StructuredTask<int>(Task.FromResult(src * 5), CancellationToken.None))
-            .Await((original, deferred) => original + deferred))
+            .I((original, deferred) => original + deferred))
         .Assert(async resultTask =>
         {
             var result = await resultTask;
@@ -100,22 +100,20 @@ public class AsyncLetTests
         .Act(st =>
             st.Let(src =>
                 new StructuredTask<int>(Task.FromResult(src * 4), CancellationToken.None))
-            .Await((original, deferred) => original * deferred))
+            .I((original, deferred) => original * deferred))
         .Assert(async resultTask =>
         {
             var result = await resultTask;
             Assert.Equal(36, result);
         });
 
-    // Regression: a method group (any non-lambda projection) used to throw IndexOutOfRangeException
-    // because the discard parser inspected the lambda's source text. Await now accepts it.
     [Fact]
-    public Task Await_AcceptsMethodGroup() =>
+    public Task I_AfterLet_AcceptsMethodGroup() =>
         Arrange(() => 2)
         .Act<int, int>(x =>
             x.Let(() => Task.FromResult(10))
             .Let(() => Task.FromResult(3))
-            .Await(Sum))
+            .I(Sum))
         .Assert(r => Assert.Equal(15, r));
 
     private static int Sum(int a, int b, int c) => a + b + c;

@@ -38,9 +38,9 @@ public class StructuredConcurrencyOverloadResolutionTests
     [Fact]
     public async Task Let_JobWithTokenOverload_RunsTheTokenFreeOne()
     {
-        Assert.Equal("5", await 5.Let(Job).Await((_, d) => d));
-        Assert.Equal("5", await Pipe(Task.FromResult(5)).Let(Job).Await((_, d) => d));
-        Assert.Equal("5 and 5", await 5.Let(Job).Let(Job).Await((_, d1, d2) => $"{d1} and {d2}"));
+        Assert.Equal("5", await 5.Let(Job).I((_, d) => d));
+        Assert.Equal("5", await Pipe(Task.FromResult(5)).Let(Job).I((_, d) => d));
+        Assert.Equal("5 and 5", await 5.Let(Job).Let(Job).I((_, d1, d2) => $"{d1} and {d2}"));
     }
 
     [Fact]
@@ -70,6 +70,35 @@ public class StructuredConcurrencyOverloadResolutionTests
         Assert.Equal("(1, 2) with token", await (1, 2).I((pair, ct) => DescribeWithToken(pair, ct)));
         Assert.Equal("(1, 2) with token", await Task.FromResult((1, 2)).I((pair, ct) => DescribeWithToken(pair, ct)));
         Assert.Equal("(1, 2) with token", await Pipe(Task.FromResult((1, 2))).I((pair, ct) => DescribeWithToken(pair, ct)));
+    }
+
+    [Fact]
+    public async Task I_RightAfterLet_GetsItsValues()
+    {
+        var one = 1.Let(() => Task.FromResult(2));
+        Assert.Equal("1, 2", await one.I(PairJob));
+        Assert.Equal("2", await one.I((v, value) => Describe(value)));   // and not the token
+
+        // On a pair, (v, value) could also be its two elements.
+        var pair = (1, 2).Let(() => Task.FromResult(3));
+        Assert.Equal("(1, 2)", await pair.I((v, value) => Describe(v)));
+        Assert.Equal("3", await pair.I((v, value) => Describe(value)));
+
+        var two = 1.Let(() => Task.FromResult(2)).Let(() => Task.FromResult(3));
+        Assert.Equal("1, 2, 3", await two.I(TripleJob));
+        Assert.Equal("3", await two.I((v, a, b) => Describe(b)));
+    }
+
+    [Fact]
+    public async Task I_RightAfterLet_UsingTheTokenGetsIt()
+    {
+        var one = 1.Let(() => Task.FromResult(2));
+        Assert.Equal("1 with token", await one.I((v, ct) => DescribeWithToken(v, ct)));
+        Assert.Equal("2 with token", await one.I((v, value, ct) => DescribeWithToken(value, ct)));
+
+        var two = 1.Let(() => Task.FromResult(2)).Let(() => Task.FromResult(3));
+        Assert.Equal("1 with token", await two.I((v, ct) => DescribeWithToken(v, ct)));
+        Assert.Equal("3 with token", await two.I((v, a, b, ct) => DescribeWithToken(b, ct)));
     }
 
     [Fact]

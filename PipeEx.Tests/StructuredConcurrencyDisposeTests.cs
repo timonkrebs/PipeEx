@@ -155,13 +155,22 @@ public class StructuredConcurrencyDisposeTests : StructuredConcurrencyTestBase
         ]);
         AssertStaysDisposable(() => 1.Let(() => Job()),
         [
-            chain => chain.Await((a, b) => a + b),
+            chain => chain.I((a, b) => a + b),
+            chain => chain.I((a, b) => Job()),
+            chain => chain.I((a, b, ct) => Job()),
+            chain => chain.I((a, b) => Pipe(Job())),
             chain => chain.Let(() => Job()),
             chain => chain.Let(_ => Job()),
             chain => chain.Let((_, ct) => Job()),
             chain => chain.Let(_ => Pipe(Job())),
         ]);
-        AssertStaysDisposable(() => 1.Let(() => Job()).Let(() => Job()), [chain => chain.Await((a, b, c) => a + b + c)]);
+        AssertStaysDisposable(() => 1.Let(() => Job()).Let(() => Job()),
+        [
+            chain => chain.I((a, b, c) => a + b + c),
+            chain => chain.I((a, b, c) => Job()),
+            chain => chain.I((a, b, c, ct) => Job()),
+            chain => chain.I((a, b, c) => Pipe(Job())),
+        ]);
     }
 
     [Fact]
@@ -216,10 +225,12 @@ public class StructuredConcurrencyDisposeTests : StructuredConcurrencyTestBase
         Pipe(Job()).I(_ => create()),
         Task.FromResult((1, 2)).I((a, b) => create()),
         Pipe(Task.FromResult((1, 2))).I((a, b) => create()),
-        1.Let(_ => create()).Await((_, value) => value),
-        1.Let(_ => 2.Let(_ => create()).Await((_, value) => value)).Await((_, value) => value),
-        Pipe(Job()).Let(_ => create()).Await((_, value) => value),
-        1.Let(() => Job()).Let(_ => create()).Await((_, _, value) => value),
+        1.Let(() => Job()).I((_, _) => create()),
+        1.Let(() => Job()).Let(() => Job()).I((_, _, _) => create()),
+        1.Let(_ => create()).I((_, value) => value),
+        1.Let(_ => 2.Let(_ => create()).I((_, value) => value)).I((_, value) => value),
+        Pipe(Job()).Let(_ => create()).I((_, value) => value),
+        1.Let(() => Job()).Let(_ => create()).I((_, _, value) => value),
         Job().I((int _) => Pipe(Job()).I(_ => create())).I(value => value),
     ];
 
@@ -274,8 +285,8 @@ public class StructuredConcurrencyDisposeTests : StructuredConcurrencyTestBase
         StructuredTask<int>[] Build(ConcurrentBag<StructuredTask<int>> returned) =>
         [
             source.I(_ => AddTo(returned, new StructuredTask<int>(Job(), outside.Token))),
-            source.Let(_ => AddTo(returned, new StructuredTask<int>(Job(), outside.Token))).Await((_, value) => value),
-            sourceWithValue.Let(_ => AddTo(returned, new StructuredTask<int>(Job(), outside.Token))).Await((_, _, value) => value),
+            source.Let(_ => AddTo(returned, new StructuredTask<int>(Job(), outside.Token))).I((_, value) => value),
+            sourceWithValue.Let(_ => AddTo(returned, new StructuredTask<int>(Job(), outside.Token))).I((_, _, value) => value),
         ];
         ConcurrentBag<StructuredTask<int>> returned = [], returnedToOthers = [];
         var others = Build(returnedToOthers);

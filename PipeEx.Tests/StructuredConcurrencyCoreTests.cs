@@ -2,8 +2,8 @@ using PipeEx.StructuredConcurrency;
 
 namespace PipeEx.Tests;
 
-// Characterization coverage for the StructuredTask-source I overloads (the CheckedChain path) and the
-// Await projections: cancellation (raised up-front at the call site and mid-flight while awaiting),
+// Characterization coverage for the StructuredTask-source I overloads (the CheckedChain path), with and
+// without Let values: cancellation (raised up-front at the call site and mid-flight while awaiting),
 // fault propagation, and CancellationTokenSource ownership/disposal. The existing suites pin these for
 // the -> StructuredTask paths (StructuredConcurrencyTests Test9-12) and for success (AsyncLetTests);
 // these lock the remaining cancellation/fault/disposal contract ahead of unifying the two chaining
@@ -168,26 +168,51 @@ public class StructuredConcurrencyCoreTests
         Assert.False(funcRan);
     }
 
-    // --- Await: cancellation and fault propagation ----------------------------------------------
+    // --- I with Let values: cancellation and fault propagation ----------------------------------
 
-    // Await's up-front cancellation check runs synchronously, so an already-cancelled chain throws from
-    // the Await(...) call itself.
+    // The up-front cancellation check runs synchronously here too, so an already-cancelled chain throws
+    // from the I(...) call itself.
     [Fact]
-    public void Await_SourceCtsCanceledBeforeAwait_ThrowsAtCallSite()
+    public void I_AfterLet_SourceCtsCanceledBeforeChaining_ThrowsAtCallSite()
     {
         var deferred = 1.Let(() => Task.FromResult(10));
         deferred.CancellationTokenSource.Cancel();
-        Assert.ThrowsAny<OperationCanceledException>(() => { _ = deferred.Await((s, d) => s + d); });
+        Assert.ThrowsAny<OperationCanceledException>(() => { _ = deferred.I((s, d) => s + d); });
     }
 
-    // Cancelling while the source is still pending, then completing it, completes the Await as canceled.
+    // Cancelling while a Let value is still pending, then completing it, completes the stage as canceled
+    // without running its function.
     [Fact]
-    public async Task Await_CancellationDuringSource_CompletesAsCanceled()
+    public async Task I_AfterLet_CancellationDuringTheValue_SkipsFuncAndCancels()
+    {
+        var value = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var funcRan = false;
+        StructuredTask<int>[] stages =
+        [
+            1.Let(() => value.Task).I((s, d) => { funcRan = true; return s + d; }),
+            1.Let(() => Task.FromResult(2)).Let(() => value.Task).I((s, a, b) => { funcRan = true; return s + a + b; }),
+        ];
+
+        foreach (var stage in stages)
+            stage.CancellationTokenSource.Cancel();
+        value.SetResult(5);
+
+        foreach (var stage in stages)
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await stage);
+            Assert.True(((Task<int>)stage).IsCanceled);
+        }
+        Assert.False(funcRan);
+    }
+
+    // Cancelling while the source is still pending, then completing it, completes the stage as canceled.
+    [Fact]
+    public async Task I_AfterLet_CancellationDuringSource_CompletesAsCanceled()
     {
         var sourceTcs = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
         var deferred = new StructuredTask<int>(sourceTcs.Task, CancellationToken.None)
             .Let(v => Task.FromResult(v + 1))
-            .Await((s, d) => s + d);
+            .I((s, d) => s + d);
 
         deferred.CancellationTokenSource.Cancel();
         sourceTcs.SetResult(5);
@@ -197,12 +222,12 @@ public class StructuredConcurrencyCoreTests
     }
 
     [Fact]
-    public async Task Await_SourceFaults_PropagatesThroughAwait()
+    public async Task I_AfterLet_SourceFaults_Propagates()
     {
         var sourceTcs = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
         var deferred = new StructuredTask<int>(sourceTcs.Task, CancellationToken.None)
             .Let(v => Task.FromResult(v + 1))
-            .Await((s, d) => s + d);
+            .I((s, d) => s + d);
 
         sourceTcs.SetException(new InvalidOperationException("boom"));
 
@@ -211,10 +236,10 @@ public class StructuredConcurrencyCoreTests
     }
 
     [Fact]
-    public async Task Await_ProjectionThrows_FaultsResult()
+    public async Task I_AfterLet_FuncThrows_FaultsResult()
     {
         Func<int, int, int> projection = (s, d) => throw new InvalidOperationException("boom");
-        var deferred = 1.Let(() => Task.FromResult(10)).Await(projection);
+        var deferred = 1.Let(() => Task.FromResult(10)).I(projection);
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(async () => await deferred);
         Assert.Equal("boom", ex.Message);

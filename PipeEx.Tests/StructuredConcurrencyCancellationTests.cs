@@ -37,24 +37,24 @@ public class StructuredConcurrencyCancellationTests
     public Task Let_ValueSource_TokenDeferred_Success() =>
         Arrange(() => 2)
         .Act(x => x.Let(async (int v, CancellationToken ct) => { await Task.Yield(); return v * 5; })
-                   .Await((src, d) => src + d))
+                   .I((src, d) => src + d))
         .Assert(async r => Assert.Equal(12, await r));
 
     [Fact]
     public Task Let_StructuredTaskSource_TokenDeferred_Success() =>
         Arrange(() => new StructuredTask<int>(Task.FromResult(3), CancellationToken.None))
         .Act(s => s.Let(async (int v, CancellationToken ct) => { await Task.Yield(); return v * 4; })
-                   .Await((src, d) => src * d))
+                   .I((src, d) => src * d))
         .Assert(async r => Assert.Equal(36, await r));
 
     // Two token-aware Lets must resolve to the deferred-source overload for the second one (priority 2,
     // matched via inheritance) so both deferreds are preserved rather than one being dropped: 1 + 11 + 101.
     [Fact]
-    public Task Let_TwoTokenDeferreds_Await3_PreservesBothDeferreds() =>
+    public Task Let_TwoTokenDeferreds_PreservesBothDeferreds() =>
         Arrange(() => 1)
         .Act(x => x.Let((int v, CancellationToken ct) => Task.FromResult(v + 10))
                    .Let((int v, CancellationToken ct) => Task.FromResult(v + 100))
-                   .Await((src, a, b) => src + a + b))
+                   .I((src, a, b) => src + a + b))
         .Assert(async r => Assert.Equal(113, await r));
 
     // The flowed-in token is the chain's own, so a job/deferred that ignores it but completes normally
@@ -145,7 +145,7 @@ public class StructuredConcurrencyCancellationTests
             await Task.Delay(Timeout.Infinite, ct);
             return v;
         });
-        var joined = deferred.Await((s, d) => s + d);
+        var joined = deferred.I((s, d) => s + d);
 
         await started.Task;
         deferred.CancellationTokenSource.Cancel();
@@ -163,7 +163,7 @@ public class StructuredConcurrencyCancellationTests
             await Task.Delay(Timeout.Infinite, ct);
             return v;
         });
-        var joined = deferred.Await((s, d) => s + d);
+        var joined = deferred.I((s, d) => s + d);
 
         await started.Task;
         deferred.CancellationTokenSource.Cancel();
@@ -273,7 +273,7 @@ public class StructuredConcurrencyCancellationTests
             await Task.Delay(Timeout.Infinite, ct);
             return v;
         });
-        var joined = upstream.Let(StructuredDouble).Await((s, d) => s + d);
+        var joined = upstream.Let(StructuredDouble).I((s, d) => s + d);
 
         Assert.Same(upstream.CancellationTokenSource, joined.CancellationTokenSource);
 
@@ -333,11 +333,29 @@ public class StructuredConcurrencyCancellationTests
                 await Task.Delay(Timeout.Infinite, ct);
                 return v;
             })
-            .Await((s, a, b) => s + a + b);
+            .I((s, a, b) => s + a + b);
 
         await started.Task;
         joined.CancellationTokenSource.Cancel();
         await AwaitCanceledPromptly(joined);
+    }
+
+    // The stages that take Let values get the token of the chain, too.
+    [Fact]
+    public async Task I_AfterLet_TokenJob_CancellingChainInterruptsInFlightWork()
+    {
+        static async Task<int> Job(TaskCompletionSource started, CancellationToken ct)
+        {
+            started.SetResult();
+            await Task.Delay(Timeout.Infinite, ct);
+            return 0;
+        }
+
+        var withOne = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await Cancel(1.Let(() => Task.FromResult(2)).I((s, d, ct) => Job(withOne, ct)), withOne);
+
+        var withTwo = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await Cancel(1.Let(() => Task.FromResult(2)).Let(() => Task.FromResult(3)).I((s, a, b, ct) => Job(withTwo, ct)), withTwo);
     }
 
     // --- Tuple sources: the same token flows through the generated tuple I overloads ----------------
@@ -457,14 +475,14 @@ public class StructuredConcurrencyCancellationTests
             () => { _ = source.I((int a, int b, CancellationToken ct) => Task.FromResult(a + b)); });
     }
 
-    // --- Await / Let failure-path contracts ----------------------------------------------------------
+    // --- Let failure-path contracts ------------------------------------------------------------------
 
-    // When an earlier deferred faults, the first failure propagates (the deferred the projection never
-    // reached is observed in the background rather than surfacing as an unobserved-task exception).
+    // When an earlier deferred faults, the first failure propagates (the deferred the stage never reached
+    // is observed in the background rather than surfacing as an unobserved-task exception).
     [Fact]
-    public async Task Await_BothDeferredsFault_FirstFailurePropagates()
+    public async Task I_AfterLet_BothDeferredsFault_FirstFailurePropagates()
     {
-        var chain = 1.Let(() => ThrowAsync("first")).Let(() => ThrowAsync("second")).Await((s, a, b) => s + a + b);
+        var chain = 1.Let(() => ThrowAsync("first")).Let(() => ThrowAsync("second")).I((s, a, b) => s + a + b);
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(async () => await chain);
         Assert.Equal("first", ex.Message);
     }
@@ -480,20 +498,20 @@ public class StructuredConcurrencyCancellationTests
         var foreignToken = foreign.Token;
 
         var deferred = 5.Let(x => 7.Let(() => ThrowForeignOceAsync(foreignToken)));
-        var joined = deferred.Await((s, d) => s + d);
+        var joined = deferred.I((s, d) => s + d);
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await joined);
         Assert.True(((Task<int>)joined).IsCanceled);
         Assert.False(joined.CancellationTokenSource.IsCancellationRequested);
     }
 
-    // Await transfers CancellationTokenSource ownership from the deferred chain to its result, so
-    // disposing the intermediate no longer disposes the shared source out from under the live result.
+    // A stage takes over the CancellationTokenSource ownership from the deferred chain, so disposing the
+    // intermediate no longer disposes the shared source out from under the live result.
     [Fact]
-    public async Task Await_TransfersCtsOwnership_DisposingIntermediateKeepsResultUsable()
+    public async Task I_AfterLet_TransfersCtsOwnership_DisposingIntermediateKeepsResultUsable()
     {
         var deferred = 1.Let(v => Task.FromResult(v + 1));
-        var joined = deferred.Await((s, d) => s + d);
+        var joined = deferred.I((s, d) => s + d);
         deferred.Dispose();
 
         joined.CancellationTokenSource.Token.ThrowIfCancellationRequested();
