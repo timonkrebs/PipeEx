@@ -179,7 +179,7 @@ public class StructuredConcurrencyAwaitedStagesTests : StructuredConcurrencyTest
     [Fact]
     public async Task Let_ReturningAChain_TakesTheResultOfThatChain()
     {
-        static async Task AssertValue(int expected, Func<StructuredDeferredTask<int, int>> chain)
+        static async Task AssertValue(int expected, Func<StructuredTask<int>> chain)
         {
             StructuredTask<int>[] values =
             [
@@ -194,7 +194,26 @@ public class StructuredConcurrencyAwaitedStagesTests : StructuredConcurrencyTest
         await AssertValue(5, () => 2.Let(() => Task.FromResult(3)).Await((a, b) => a + b));
         await AssertValue(9, () => 2.Let(() => Task.FromResult(3)).Let(() => Task.FromResult(4)).Await((a, b, c) => a + b + c));
         // A value that no Await joins is not part of the result.
-        await AssertValue(2, () => 2.Let(() => Task.FromResult(3)));
+        static StructuredDeferredTask<int, int> NotJoined() => 2.Let(() => Task.FromResult(3));
+        Assert.Equal(2, await 1.Let(_ => NotJoined()).Await((_, value) => value));
+        Assert.Equal(2, await Pipe(Job()).Let(_ => NotJoined()).Await((_, value) => value));
+        Assert.Equal(2, await 1.Let(() => Job()).Let(_ => NotJoined()).Await((_, _, value) => value));
+    }
+
+    // After an Await, a pipe is an ordinary one, so a stage passes on its result and not the pipe itself.
+    [Fact]
+    public async Task I_ReturningAPipeAfterAwait_PassesOnItsResult()
+    {
+        StructuredTask<int>[] stages =
+        [
+            1.I(v => v.Let(() => Task.FromResult(3)).Await((a, b) => a + b)),
+            Job().I(v => v.Let(() => Task.FromResult(3)).Await((a, b) => a + b)),
+            Pipe(Job()).I(v => v.Let(() => Task.FromResult(1)).Let(() => Task.FromResult(2)).Await((a, b, c) => a + b + c)),
+            Task.FromResult((1, 3)).I((x, y) => x.Let(() => Task.FromResult(y)).Await((a, b) => a + b)),
+            Pipe(Task.FromResult((1, 3))).I((x, y) => x.Let(() => Task.FromResult(y)).Await((a, b) => a + b)),
+        ];
+        foreach (var stage in stages)
+            Assert.Equal(40, await stage.I(sum => sum * 10));
     }
 
     [Fact]

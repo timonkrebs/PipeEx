@@ -353,7 +353,7 @@ public static partial class StructuredConcurrency
     public static StructuredDeferredTask<TSource, TDeferred1, TDeferred2> Let<TSource, TDeferred1, TDeferred2>(this StructuredDeferredTask<TSource, TDeferred1> source, Func<TSource, StructuredTask<TDeferred2>> func)
     {
         source.CancellationTokenSource.Token.ThrowIfCancellationRequested();
-        var outer = new StructuredDeferredTask<TSource, TDeferred1>(source.Task, source, source.deferredTask1);
+        var outer = new StructuredDeferredTask<TSource, TDeferred1>(source);
         return new StructuredDeferredTask<TSource, TDeferred1, TDeferred2>(outer, ChainInnerStructured(outer, func, deferStart: true));
     }
 
@@ -369,13 +369,13 @@ public static partial class StructuredConcurrency
     // Await). A third Let would otherwise bind to the inherited two-deferred overload and silently drop a
     // deferred, so make it a loud compile error.
     [OverloadResolutionPriority(4)]
-    [Obsolete("a pipe can have at most two Let values; join them with Await and continue with I before adding another one.", true)]
+    [Obsolete("a pipe can have at most two Let values; join them with Await before adding another one.", true)]
     public static StructuredDeferredTask<TSource, TDeferred1, TDeferred2> Let<TSource, TDeferred1, TDeferred2, TDeferred3>(this StructuredDeferredTask<TSource, TDeferred1, TDeferred2> source, Func<TSource, Task<TDeferred3>> func)
         => throw new NotSupportedException();
 
     /// <summary>Not supported: a pipe can have at most two <c>Let</c> values.</summary>
     [OverloadResolutionPriority(4)]
-    [Obsolete("a pipe can have at most two Let values; join them with Await and continue with I before adding another one.", true)]
+    [Obsolete("a pipe can have at most two Let values; join them with Await before adding another one.", true)]
     public static StructuredDeferredTask<TSource, TDeferred1, TDeferred2> Let<TSource, TDeferred1, TDeferred2, TDeferred3>(this StructuredDeferredTask<TSource, TDeferred1, TDeferred2> source, Func<Task<TDeferred3>> func)
         => throw new NotSupportedException();
 
@@ -383,7 +383,7 @@ public static partial class StructuredConcurrency
     // The cancellation-aware third Let must be a loud compile error too, otherwise it would bind to the
     // two-deferred token overload (via inheritance) and silently drop a deferred.
     [OverloadResolutionPriority(-1)]
-    [Obsolete("a pipe can have at most two Let values; join them with Await and continue with I before adding another one.", true)]
+    [Obsolete("a pipe can have at most two Let values; join them with Await before adding another one.", true)]
     public static StructuredDeferredTask<TSource, TDeferred1, TDeferred2> Let<TSource, TDeferred1, TDeferred2, TDeferred3>(this StructuredDeferredTask<TSource, TDeferred1, TDeferred2> source, Func<TSource, CancellationToken, Task<TDeferred3>> func)
         => throw new NotSupportedException();
 
@@ -391,7 +391,7 @@ public static partial class StructuredConcurrency
     // ...and likewise for a StructuredTask-returning factory, which would otherwise bind to the
     // two-deferred structured overload (via inheritance) and silently drop both deferreds.
     [OverloadResolutionPriority(4)]
-    [Obsolete("a pipe can have at most two Let values; join them with Await and continue with I before adding another one.", true)]
+    [Obsolete("a pipe can have at most two Let values; join them with Await before adding another one.", true)]
     public static StructuredDeferredTask<TSource, TDeferred1, TDeferred2> Let<TSource, TDeferred1, TDeferred2, TDeferred3>(this StructuredDeferredTask<TSource, TDeferred1, TDeferred2> source, Func<TSource, StructuredTask<TDeferred3>> func)
         => throw new NotSupportedException();
 
@@ -432,13 +432,14 @@ public static partial class StructuredConcurrency
     /// <typeparam name="TResult">The type produced by the projection.</typeparam>
     /// <param name="source">The deferred task carrying the source and the deferred result.</param>
     /// <param name="func">The projection applied to the source and the deferred result. The pipe also waits for a task that it returns.</param>
+    /// <returns>A pipe with the result of <paramref name="func"/>. It no longer carries the deferred result.</returns>
     /// <exception cref="OperationCanceledException">The pipe has already been cancelled.</exception>
-    public static StructuredDeferredTask<TResult, TDeferredSource> Await<TSource, TDeferredSource, TResult>(this StructuredDeferredTask<TSource, TDeferredSource> source, Func<TSource, TDeferredSource, TResult> func)
+    public static StructuredTask<TResult> Await<TSource, TDeferredSource, TResult>(this StructuredDeferredTask<TSource, TDeferredSource> source, Func<TSource, TDeferredSource, TResult> func)
     {
         var ct = source.CancellationTokenSource.Token;
         ct.ThrowIfCancellationRequested();
         var outer = source.Continue();
-        return new StructuredDeferredTask<TResult, TDeferredSource>(Run(), outer, source.deferredTask1);
+        return new StructuredTask<TResult>(Run(), outer);
 
         async Task<TResult> Run()
         {
@@ -461,14 +462,15 @@ public static partial class StructuredConcurrency
     /// <typeparam name="TResult">The type produced by the projection.</typeparam>
     /// <param name="source">The deferred task carrying the source and the two deferred results.</param>
     /// <param name="func">The projection applied to the source and the two deferred results. The pipe also waits for a task that it returns.</param>
+    /// <returns>A pipe with the result of <paramref name="func"/>. It no longer carries the deferred results.</returns>
     /// <exception cref="OperationCanceledException">The pipe has already been cancelled.</exception>
     [OverloadResolutionPriority(1)]
-    public static StructuredDeferredTask<TResult, TDeferredSource1, TDeferredSource2> Await<TSource, TDeferredSource1, TDeferredSource2, TResult>(this StructuredDeferredTask<TSource, TDeferredSource1, TDeferredSource2> source, Func<TSource, TDeferredSource1, TDeferredSource2, TResult> func)
+    public static StructuredTask<TResult> Await<TSource, TDeferredSource1, TDeferredSource2, TResult>(this StructuredDeferredTask<TSource, TDeferredSource1, TDeferredSource2> source, Func<TSource, TDeferredSource1, TDeferredSource2, TResult> func)
     {
         var ct = source.CancellationTokenSource.Token;
         ct.ThrowIfCancellationRequested();
         var outer = source.Continue();
-        return new StructuredDeferredTask<TResult, TDeferredSource1, TDeferredSource2>(Run(), outer, source.deferredTask1, source.deferredTask2);
+        return new StructuredTask<TResult>(Run(), outer);
 
         async Task<TResult> Run()
         {
@@ -487,6 +489,6 @@ public static partial class StructuredConcurrency
     // projection and discard what you do not need.
     [OverloadResolutionPriority(2)]
     [Obsolete("this chain carries two deferred values; use the three-argument Await projection and discard any value you do not need.", true)]
-    public static StructuredDeferredTask<TResult, TDeferredSource1> Await<TSource, TDeferredSource1, TDeferredSource2, TResult>(this StructuredDeferredTask<TSource, TDeferredSource1, TDeferredSource2> source, Func<TSource, TDeferredSource1, TResult> func)
+    public static StructuredTask<TResult> Await<TSource, TDeferredSource1, TDeferredSource2, TResult>(this StructuredDeferredTask<TSource, TDeferredSource1, TDeferredSource2> source, Func<TSource, TDeferredSource1, TResult> func)
         => throw new NotSupportedException();
 }

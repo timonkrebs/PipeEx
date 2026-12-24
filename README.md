@@ -262,6 +262,9 @@ x.Let(() => LoadAAsync(x))
  .Await((source, _, b) => source + b);   // LoadAAsync's result is awaited but not used here
 ```
 
+`Await` returns an ordinary pipe again: continue it with `I`, or add new `Let` values. A pipe can have at
+most two of them at a time, so a third one before the `Await` is a compile error.
+
 A pipe also waits for a `Let` value that no `Await` joins. The stages after the `Let` run alongside it, but
 the pipe ends only when the value is there, and fails if it fails. As with `Await`, the first failure of a
 stage ends the pipe right away.

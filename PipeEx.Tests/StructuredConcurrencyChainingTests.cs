@@ -92,14 +92,13 @@ public class StructuredConcurrencyChainingTests
         .Act(x => x.Let(() => Task.FromResult(10)).Let(v => StructuredPlus100(v)).Await((src, a, b) => src + a + b))
         .Assert(async r => Assert.Equal(112, await r));
 
-    // A third Let does not compile. The error message promises that this helps: Await, then I.
+    // A third Let does not compile. The error message promises that an Await before it helps.
     [Fact]
-    public Task Let_AfterAwaitAndAStage_AddsNewValues() =>
+    public Task Let_AfterAwait_AddsNewValues() =>
         Arrange(() => 1)
         .Act(x => x.Let(() => Task.FromResult(10)).Let(() => Task.FromResult(100)).Await((src, a, b) => src + a + b)
-            .I(v => v * 2)
             .Let(() => Task.FromResult(1000)).Let(v => Task.FromResult(v * 10)).Await((src, c, d) => src + c + d))
-        .Assert(async r => Assert.Equal(222 + 1000 + 2220, await r));
+        .Assert(async r => Assert.Equal(111 + 1000 + 1110, await r));
 
     // A deferred Let must thread the source's CancellationTokenSource into the extended chain (rather
     // than a fresh one) so that cancelling the final task reaches the newly added deferred stage.
