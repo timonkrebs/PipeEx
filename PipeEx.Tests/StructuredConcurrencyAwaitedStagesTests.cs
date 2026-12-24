@@ -177,10 +177,29 @@ public class StructuredConcurrencyAwaitedStagesTests : StructuredConcurrencyTest
     }
 
     [Fact]
-    public async Task Let_ReturningAChain_YieldsItsDeferredValueAndPropagatesEveryFailure()
+    public async Task Let_ReturningAChain_TakesTheResultOfThatChain()
     {
-        Assert.Equal(99, await 1.Let(_ => 2.Let(() => Task.FromResult(99))).Await((_, d) => d));
+        static async Task AssertValue(int expected, Func<StructuredDeferredTask<int, int>> chain)
+        {
+            StructuredTask<int>[] values =
+            [
+                1.Let(_ => chain()).Await((_, value) => value),
+                Pipe(Job()).Let(_ => chain()).Await((_, value) => value),
+                1.Let(() => Job()).Let(_ => chain()).Await((_, _, value) => value),
+            ];
+            foreach (var value in values)
+                Assert.Equal(expected, await value);
+        }
 
+        await AssertValue(5, () => 2.Let(() => Task.FromResult(3)).Await((a, b) => a + b));
+        await AssertValue(9, () => 2.Let(() => Task.FromResult(3)).Let(() => Task.FromResult(4)).Await((a, b, c) => a + b + c));
+        // A value that no Await joins is not part of the result.
+        await AssertValue(2, () => 2.Let(() => Task.FromResult(3)));
+    }
+
+    [Fact]
+    public async Task Let_ReturningAChain_PropagatesEveryFailure()
+    {
         Task failingSource = 1.Let(_ => Pipe(FailAsync()).Let(() => Task.FromResult(99))).Await((_, d) => d);
         await Assert.ThrowsAsync<InvalidOperationException>(() => failingSource.WaitAsync(Timeout));
 
