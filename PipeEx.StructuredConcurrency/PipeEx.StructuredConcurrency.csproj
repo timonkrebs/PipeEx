@@ -2,6 +2,7 @@
 
   <PropertyGroup>
     <TargetFramework>net9.0</TargetFramework>
+    <Description>Structured concurrency for PipeEx: runs asynchronous steps concurrently and passes a cancellation token through the whole pipe.</Description>
     <PackageTags>Pipe, Async, Tuple, Destructuring, Functional, Functional Programming, StructuredConcurrency, Structured, Concurrency, Expression, Expressions, Fluent, Flow</PackageTags>
   </PropertyGroup>
 

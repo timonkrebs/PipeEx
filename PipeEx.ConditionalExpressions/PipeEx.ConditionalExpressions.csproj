@@ -2,6 +2,7 @@
 
   <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework>
+    <Description>If / else if / else logic, conditional side effects and guards as fluent expressions, synchronously or asynchronously.</Description>
     <PackageTags>Pipe, Async, Tuple, Destructuring, Functional, Functional Programming, Conditional Expression, Conditional, Expression, Expressions, Fluent, Flow</PackageTags>
   </PropertyGroup>
 
