@@ -24,6 +24,23 @@ public static partial class StructuredConcurrency
     public static StructuredTask<TResult> I<TSource, TResult>(this TSource source, Func<TSource, StructuredTask<TResult>> func)
         => WaitForPlainTask(source)?.I(func) ?? func(source);
 
+    /// <summary>
+    /// Starts a pipe with a task that has no result: applies <paramref name="func"/> once the task has ended. The
+    /// stage also waits for a <see cref="Task"/> or <see cref="ValueTask"/> that <paramref name="func"/> returns, but
+    /// not for a <see cref="ValueTask{TResult}"/>.
+    /// </summary>
+    // For all functions that the overloads above are not made for. Without this one, C# would take the I of the
+    // PipeEx package for them, which does not wait for the task. It ranks lower, because it fits their functions
+    // too, but would pass on the task or pipe that they return, and not its result.
+    [OverloadResolutionPriority(-1)]
+    public static StructuredTask<TResult> I<TResult>(this Task source, Func<Task, TResult> func)
+        => new StructuredTask<Task>(Completed(source)).I(func);
+
+    /// <inheritdoc cref="I{TResult}(Task, Func{Task, TResult})"/>
+    [OverloadResolutionPriority(-1)]
+    public static StructuredTask<TResult> I<TResult>(this ValueTask source, Func<ValueTask, TResult> func)
+        => new StructuredTask<ValueTask>(Completed(source)).I(func);
+
     // A pipe that waits for the source if it is a task without a result, otherwise null. Such a task has nothing
     // to pass on, so a function after it can only mean: once the task has ended. A Task<T> is different. It only
     // gets here if the function takes the task itself, for example to add a timeout, and then nothing may wait.
