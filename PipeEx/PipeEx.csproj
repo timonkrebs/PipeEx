@@ -2,6 +2,7 @@
 
   <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework>
+    <Description>Fluent, pipe-like function chaining for C#: passes the result of one function directly into the next, synchronously or asynchronously.</Description>
     <PackageTags>Pipe, Async, Tuple, Destructuring, Functional, Functional Programming, Expression, Expressions, Fluent, Flow</PackageTags>
   </PropertyGroup>
 
