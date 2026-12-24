@@ -172,7 +172,7 @@ public class StructuredTask<T> : StructuredTask, IDisposable
 
 public class StructuredDeferredTask<T, TDeferred> : StructuredTask<T>
 {
-    internal Task<TDeferred> deferredTask1;
+    internal readonly Task<TDeferred> deferredTask1;
 
     // Let on a value: starts a pipe.
     internal StructuredDeferredTask(Task<T> task, Task<TDeferred> deferredTask, CancellationTokenSource cancellationTokenSource)
@@ -189,7 +189,7 @@ public class StructuredDeferredTask<T, TDeferred> : StructuredTask<T>
 
 public class StructuredDeferredTask<T, TDeferred1, TDeferred2> : StructuredDeferredTask<T, TDeferred1>
 {
-    internal Task<TDeferred2> deferredTask2;
+    internal readonly Task<TDeferred2> deferredTask2;
 
     // Let on a chain that has one value: adds the second one.
     internal StructuredDeferredTask(StructuredDeferredTask<T, TDeferred1> source, Task<TDeferred2> deferredTask)

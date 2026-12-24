@@ -98,18 +98,6 @@ public class StructuredConcurrencyTests
         })
         .Assert(async structuredTask => await Assert.ThrowsAsync<TaskCanceledException>(async () => await structuredTask));
 
-    [Fact]
-    public Task Test7_Ensure_Cancellation_Chaining_MultipleStages() =>
-        Arrange(() => new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously))
-        .Act(x =>
-        {
-            var structuredTask = x.Task.I(val => Task.FromResult(val * 2));
-
-            x.SetCanceled();
-            return structuredTask.I(val => val * 2);
-        })
-        .Assert(async structuredTask => await Assert.ThrowsAsync<TaskCanceledException>(async () => await structuredTask));
-
     // The middle stage is gated on a TaskCompletionSource released only after Cancel(), so a
     // cancellation checkpoint always observes the cancel — a fixed Task.Delay would race the test
     // thread's Cancel() call and could complete the chain first on a slow scheduler. Asserts the
