@@ -16,7 +16,7 @@ public static class ResultChainingWithCancellation
     /// <typeparam name="TFailure">Represents a failure at some point in the chain.</typeparam>
     /// <param name="source">The resulting Task of the previous link in the chain.</param>
     /// <param name="nextJob">A func containing the next piece of work in the chain.</param>
-    /// <param name="ct">A token which enables cancellation, checked immediately and also passed into the lambda to enable checking for cancellation at more granular levels.</param>
+    /// <param name="ct">A token which enables cancellation, checked before <paramref name="nextJob"/> is invoked and also passed into the lambda to enable checking for cancellation at more granular levels.</param>
     /// <param name="throwOnCancellation">Flag which can be used to disable calling of ThrowIfCancellationRequested(), useful for cancelling gracefully while still returning some result etc.</param>
     /// <returns>A Task of <see cref="Result{TSuccess, TFailure}"/>, which enables these extension methods to form a chain.</returns>
     public static async Task<Result<TSuccess, TFailure>> Then<TSuccess, TFailure>(
@@ -47,7 +47,7 @@ public static class ResultChainingWithCancellation
     /// <param name="nextJob">A func containing the next piece of work in the chain.</param>
     /// <param name="onFailure">A func which will be invoked if <paramref name="nextJob"/> fails, it is passed the success value and the failure
     /// and should perform any tidying up tasks as a result of the failure, before returning the final failure to be passed down the chain.</param>
-    /// <param name="ct">A token which enables cancellation, checked immediately and also passed into the lambda to enable checking for cancellation at more granular levels.</param>
+    /// <param name="ct">A token which enables cancellation, checked before <paramref name="nextJob"/> is invoked and also passed into the lambda to enable checking for cancellation at more granular levels.</param>
     /// <param name="throwOnCancellation">Flag which can be used to disable calling of ThrowIfCancellationRequested(), useful for cancelling gracefully while still returning some result etc.</param>
     /// <returns>A Task of <see cref="Result{TSuccess, TFailure}"/>, which enables these extension methods to form a chain.</returns>
     public static async Task<Result<TSuccess, TFailure>> Then<TSuccess, TFailure>(
@@ -86,7 +86,7 @@ public static class ResultChainingWithCancellation
     /// <param name="condition">This func will be invoked first, only if true is returned will <paramref name="nextJob"/> be invoked,
     /// otherwise the current success value will be passed to the next link in the chain.</param>
     /// <param name="nextJob">A func containing the next piece of work in the chain.</param>
-    /// <param name="ct">A token which enables cancellation, checked immediately and also passed into the lambda to enable checking for cancellation at more granular levels.</param>
+    /// <param name="ct">A token which enables cancellation, checked before <paramref name="condition"/> is invoked and also passed into the lambda to enable checking for cancellation at more granular levels.</param>
     /// <param name="throwOnCancellation">Flag which can be used to disable calling of ThrowIfCancellationRequested(), useful for cancelling gracefully while still returning some result etc.</param>
     /// <param name="onFailure">A func which will be invoked if <paramref name="nextJob"/> fails, it is passed the success value and the failure
     /// and should perform any tidying up tasks as a result of the failure, before returning the final failure to be passed down the chain.</param>
@@ -205,7 +205,7 @@ public static class ResultChainingWithCancellation
     /// <summary>
     /// Chains an array of jobs which will be executed in parallel. This method will return once all jobs have completed. Supports cancellation.
     /// The result of the <paramref name="source"/> Task is evaluated and if it contains a failure, that failure is immediately returned.
-    /// Please note, the success value is passed into each job by ref, so care must be taken around any mutation of any state on it.
+    /// Please note, all jobs receive the same success value, so care must be taken around any mutation of any state on it.
     /// This library cannot know how to merge the result of each job, so a <paramref name="resultMergingStrategy"/> must be provided.
     /// Another overload of this method provides a naive default merging strategy.
     /// </summary>
@@ -214,7 +214,7 @@ public static class ResultChainingWithCancellation
     /// <param name="source">The resulting Task of the previous link in the chain.</param>
     /// <param name="resultMergingStrategy">A func which is passed the original success value and a list of results from the jobs,
     /// it should decide how to merge the results once they have all returned i.e. what to return from this method.</param>
-    /// <param name="ct">A token which enables cancellation, checked immediately and also passed into the lambda to enable checking for cancellation at more granular levels.</param>
+    /// <param name="ct">A token which enables cancellation, checked before the jobs are started and also passed into each job to enable checking for cancellation at more granular levels.</param>
     /// <param name="throwOnCancellation">Flag which can be used to disable calling of ThrowIfCancellationRequested(), useful for cancelling gracefully while still returning some result etc.</param>
     /// <param name="tasks">A list of jobs to execute in parallel.</param>
     /// <returns>A Task of <see cref="Result{TSuccess, TFailure}"/>, which enables these extension methods to form a chain.</returns>
@@ -243,7 +243,7 @@ public static class ResultChainingWithCancellation
     /// <summary>
     /// Chains an array of jobs which will be executed in parallel. This method will return once all jobs have completed. Supports cancellation.
     /// The result of the <paramref name="source"/> Task is evaluated and if it contains a failure, that failure is immediately returned.
-    /// Please note, the success value is passed into each job by ref, so care must be taken around any mutation of any state on it.
+    /// Please note, all jobs receive the same success value, so care must be taken around any mutation of any state on it.
     /// The naive default result merging strategy is to return the first failure if any jobs return a failure,
     /// otherwise return the original success value passed into this method.
     /// A better strategy can <i>and should</i> be provided using the overload of this method.
@@ -251,7 +251,7 @@ public static class ResultChainingWithCancellation
     /// <typeparam name="TSuccess">Represents success, also likely contains any required state/results for processing in the chain.</typeparam>
     /// <typeparam name="TFailure">Represents a failure at some point in the chain.</typeparam>
     /// <param name="source">The resulting Task of the previous link in the chain.</param>
-    /// <param name="ct">A token which enables cancellation, checked immediately and also passed into the lambda to enable checking for cancellation at more granular levels.</param>
+    /// <param name="ct">A token which enables cancellation, checked before the jobs are started and also passed into each job to enable checking for cancellation at more granular levels.</param>
     /// <param name="throwOnCancellation">Flag which can be used to disable calling of ThrowIfCancellationRequested(), useful for cancelling gracefully while still returning some result etc.</param>
     /// <param name="tasks">A list of jobs to execute in parallel.</param>
     /// <returns>A Task of <see cref="Result{TSuccess, TFailure}"/>, which enables these extension methods to form a chain.</returns>
@@ -272,12 +272,12 @@ public static class ResultChainingWithCancellation
     /// Chains an array of jobs which will be executed in parallel. This method will return immediately once the first job has completed. Supports cancellation.
     /// The result of the <paramref name="source"/> Task is evaluated and if it contains a failure, that failure is immediately returned.
     /// The result of the first completed job will be returned and cancellation will be signalled to the remaining jobs.
-    /// Please note, the success value is passed into each job by ref, so care must be taken around any mutation of any state on it.
+    /// Please note, all jobs receive the same success value, so care must be taken around any mutation of any state on it.
     /// </summary>
     /// <typeparam name="TSuccess">Represents success, also likely contains any required state/results for processing in the chain.</typeparam>
     /// <typeparam name="TFailure">Represents a failure at some point in the chain.</typeparam>
     /// <param name="source">The resulting Task of the previous link in the chain.</param>
-    /// <param name="ct">A token which enables cancellation, checked immediately and also passed into the lambda to enable checking for cancellation at more granular levels.</param>
+    /// <param name="ct">A token which enables cancellation, checked before the jobs are started and also passed into each job to enable checking for cancellation at more granular levels.</param>
     /// <param name="throwOnCancellation">Flag which can be used to disable calling of ThrowIfCancellationRequested(), useful for cancelling gracefully while still returning some result etc.</param>
     /// <param name="tasks">A list of jobs to execute in parallel.</param>
     /// <returns>A Task of <see cref="Result{TSuccess, TFailure}"/>, which enables these extension methods to form a chain.</returns>

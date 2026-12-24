@@ -338,7 +338,7 @@ public static class ResultChaining
     /// <summary>
     /// Chains an array of jobs which will be executed in parallel. This method will return once all jobs have completed.
     /// The result of the <paramref name="source"/> Task is evaluated and if it contains a failure, that failure is immediately returned.
-    /// Please note, the success value is passed into each job by ref, so care must be taken around any mutation of any state on it.
+    /// Please note, all jobs receive the same success value, so care must be taken around any mutation of any state on it.
     /// This library cannot know how to merge the result of each job, so a <paramref name="resultMergingStrategy"/> must be provided.
     /// Another overload of this method provides a naive default merging strategy.
     /// </summary>
@@ -362,7 +362,7 @@ public static class ResultChaining
     /// <summary>
     /// Chains an array of jobs which will be executed in parallel. This method will return once all jobs have completed.
     /// The result of the <paramref name="source"/> Task is evaluated and if it contains a failure, that failure is immediately returned.
-    /// Please note, the success value is passed into each job by ref, so care must be taken around any mutation of any state on it.
+    /// Please note, all jobs receive the same success value, so care must be taken around any mutation of any state on it.
     /// The naive default result merging strategy is to return the first failure if any jobs return a failure,
     /// otherwise return the original success value passed into this method.
     /// A better strategy can <i>and should</i> be provided using the overload of this method.
@@ -387,11 +387,11 @@ public static class ResultChaining
     /// <summary>
     /// Chains an array of jobs which will be executed in parallel. This method will return immediately once the first job has completed.
     /// The result of the <paramref name="source"/> Task is evaluated and if it contains a failure, that failure is immediately returned.
-    /// The result of the first completed job will be returned. The other job's results are ignored.
+    /// The result of the first completed job will be returned. The results of the other jobs are ignored.
     /// The remaining jobs are not cancelled (the jobs in this overload accept no cancellation token) and keep running to
     /// completion; their exceptions are observed so they do not surface as an unobserved task exception. Use the cancellation
     /// overload in <see cref="ResultChainingWithCancellation"/> to signal cancellation to the losing jobs.
-    /// Please note, the success value is passed into each job by ref, so care must be taken around any mutation of any state on it.
+    /// Please note, all jobs receive the same success value, so care must be taken around any mutation of any state on it.
     /// </summary>
     /// <typeparam name="TSuccess">Represents success, also likely contains any required state/results for processing in the chain.</typeparam>
     /// <typeparam name="TFailure">Represents a failure at some point in the chain.</typeparam>

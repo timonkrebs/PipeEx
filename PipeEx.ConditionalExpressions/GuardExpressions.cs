@@ -118,7 +118,7 @@ public static class GuardExpressions
     /// <typeparam name="TSource">The type of the source object.</typeparam>
     /// <param name="sourceResult">The ConditionalExecutionResult from the previous step.</param>
     /// <param name="action">The action to execute if the previous condition was skipped.</param>
-    /// <returns>Unwrapped ConditionalExecutionResult.</returns>
+    /// <returns>The unwrapped source object.</returns>
     public static TSource Else<TSource>(this ConditionalExecutionResult<TSource> sourceResult, Action<TSource> action)
     {
         if (!sourceResult.Skip) return sourceResult.Value;
