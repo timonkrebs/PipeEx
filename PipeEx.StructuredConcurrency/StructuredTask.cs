@@ -218,9 +218,9 @@ public class StructuredDeferredTask<T, TDeferred> : StructuredTask<T>
     internal StructuredDeferredTask(StructuredTask<T> source, Task<TDeferred> deferredTask)
         : base(source.Task, source) { deferredTask1 = AddDeferred(deferredTask); }
 
-    // Await: a new result for the same pipe, which already has the value.
-    internal StructuredDeferredTask(Task<T> task, StructuredTask previousTask, Task<TDeferred> deferredTask1)
-        : base(task, previousTask) { this.deferredTask1 = deferredTask1; }
+    // Continues a chain that already has the value, like StructuredTask<T>.Continue.
+    internal StructuredDeferredTask(StructuredDeferredTask<T, TDeferred> source)
+        : base(source.Task, source) { deferredTask1 = source.deferredTask1; }
 }
 
 /// <summary>A pipe with two values that <c>Let</c> has added. <c>Await</c> joins them with the result.</summary>
@@ -233,11 +233,7 @@ public class StructuredDeferredTask<T, TDeferred1, TDeferred2> : StructuredDefer
 
     // Let on a chain that has one value: adds the second one.
     internal StructuredDeferredTask(StructuredDeferredTask<T, TDeferred1> source, Task<TDeferred2> deferredTask)
-        : base(source.Task, source, source.deferredTask1) { deferredTask2 = AddDeferred(deferredTask); }
-
-    // Await: a new result for the same pipe, which already has both values.
-    internal StructuredDeferredTask(Task<T> task, StructuredTask previousTask, Task<TDeferred1> deferredTask1, Task<TDeferred2> deferredTask2)
-        : base(task, previousTask, deferredTask1) { this.deferredTask2 = deferredTask2; }
+        : base(source) { deferredTask2 = AddDeferred(deferredTask); }
 }
 
 /// <summary>
