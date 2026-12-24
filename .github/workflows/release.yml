@@ -1,0 +1,40 @@
+# Publishes all packages to NuGet when a version tag is pushed, for example:
+#   git tag v0.1.0
+#   git push origin v0.1.0
+#
+# There is no stored API key. Instead, nuget.org has to trust this file, which is set up once:
+# - on nuget.org: a Trusted Publishing policy for this repository and the workflow file release.yml
+#   (https://learn.microsoft.com/nuget/nuget-org/trusted-publishing)
+# - on GitHub: the repository variable NUGET_USER with the nuget.org profile name
+
+name: Release
+
+on:
+  push:
+    tags: [ "v*" ]
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write # NuGet/login uses it to prove to nuget.org which workflow is running.
+
+    steps:
+    - uses: actions/checkout@v7
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v6
+      with:
+        dotnet-version: 9.0.x
+    - name: Test
+      run: dotnet test -c Release
+    - name: Pack
+      run: dotnet pack -c Release -p:Version="${GITHUB_REF_NAME#v}" -p:ContinuousIntegrationBuild=true -o packages
+    - name: Get a temporary API key
+      id: login
+      uses: NuGet/login@v1
+      with:
+        user: ${{ vars.NUGET_USER }}
+    - name: Publish # A second run skips the packages that the first one has already published.
+      run: dotnet nuget push "packages/*.nupkg" --api-key "${{ steps.login.outputs.NUGET_API_KEY }}" --source https://api.nuget.org/v3/index.json --skip-duplicate
