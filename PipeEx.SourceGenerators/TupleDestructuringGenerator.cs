@@ -79,25 +79,30 @@ public sealed class TupleDestructuringGenerator : IIncrementalGenerator
             var ty = TypeParams(arity);
             var items = Items(arity, "t");
 
-            foreach (var source in new[] { $"({ty})", $"Task<({ty})>", $"StructuredTask<({ty})>" })
+            // # stands for the value: the tuple, or its elements as the parameters of func.
+            foreach (var source in new[] { "#", "Task<#>", "StructuredTask<#>" })
             {
                 // For a plain tuple, the PipeEx package has this one.
-                if (source != $"({ty})")
-                    AppendOverload($"Func<{ty}, TResult>", $"t => func({items})");
-                AppendOverload($"Func<{ty}, Task<TResult>>", $"t => func({items})");
-                AppendOverload($"Func<{ty}, StructuredTask<TResult>>", $"t => func({items})");
+                if (source != "#")
+                    AppendOverload("Func<#, TResult>", $"t => func({items})");
+                AppendOverload("Func<#, Task<TResult>>", $"t => func({items})");
+                AppendOverload("Func<#, StructuredTask<TResult>>", $"t => func({items})");
 
                 // The negative priority lets an overload without the token win whenever both fit (see the token
                 // I overloads in StructuredConcurrency.cs).
-                sb.AppendLine();
-                sb.Append("    [System.Runtime.CompilerServices.OverloadResolutionPriority(-1)]");
-                AppendOverload($"Func<{ty}, CancellationToken, Task<TResult>>", $"(t, ct) => func({items}, ct)");
+                AppendOverload("Func<#, CancellationToken, Task<TResult>>", $"(t, ct) => func({items}, ct)", priority: -1);
 
-                // Only takes the tuple apart. The I for a single value with the same kind of source does the rest.
-                void AppendOverload(string func, string stage)
+                // Only takes the tuple apart. The I for a single value with the same kind of source does the rest,
+                // so its description applies here, too.
+                void AppendOverload(string func, string stage, int priority = 0)
                 {
+                    var single = $"I<TSource, TResult>({source}, {func})".Replace("#", "TSource").Replace('<', '{').Replace('>', '}');
                     sb.AppendLine();
-                    sb.AppendLine($"    public static StructuredTask<TResult> I<{ty}, TResult>(this {source} source, {func} func)");
+                    sb.AppendLine($"    /// <inheritdoc cref=\"{single}\"/>");
+                    sb.AppendLine("    /// <remarks><paramref name=\"func\"/> gets the elements of the tuple as separate arguments.</remarks>");
+                    if (priority != 0)
+                        sb.AppendLine($"    [System.Runtime.CompilerServices.OverloadResolutionPriority({priority})]");
+                    sb.AppendLine($"    public static StructuredTask<TResult> I<{ty}, TResult>(this {source.Replace("#", $"({ty})")} source, {func.Replace("#", ty)} func)");
                     sb.AppendLine($"        => I(source, {stage});");
                 }
             }
