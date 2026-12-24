@@ -74,12 +74,17 @@ public class StructuredConcurrencyAwaitedStagesTests : StructuredConcurrencyTest
             Started(task.Let(_ => Run())),
             Started(task.Let(_ => Pipe(Run()))),
             Started(task.Let((_, ct) => Run())),
+            Started(plainTask.I(_ => { started(); return 5; })),
+            Started(plainTask.I(_ => (Task)Run())),
+            Started(plainTask.I(_ => new ValueTask(Run()))),
             Started(plainTask.I(_ => Run())),
             Started(plainTask.I(_ => Pipe(Run()))),
             Started(plainTask.I((_, ct) => Run())),
             Started(plainTask.Let(_ => Run())),
             Started(plainTask.Let(_ => Pipe(Run()))),
             Started(plainTask.Let((_, ct) => Run())),
+            Started(NewValueTask().I(_ => { started(); return 5; })),
+            Started(NewValueTask().I(_ => (Task)Run())),
             Started(NewValueTask().I(_ => Run())),
             Started(NewValueTask().Let(_ => Run())),
         ];
@@ -111,6 +116,40 @@ public class StructuredConcurrencyAwaitedStagesTests : StructuredConcurrencyTest
         End(source, TaskStatus.RanToCompletion);
         await AssertAllEnd(pipes, TaskStatus.Canceled);
         Assert.Equal(0, started);
+    }
+
+    [Fact]
+    public async Task FunctionAfterATaskWithoutAResult_PassesOnItsOwnResult()
+    {
+        var task = Task.CompletedTask;
+        var valueTask = default(ValueTask);
+        StructuredTask<int>[] stages =
+        [
+            task.I(_ => 21),
+            task.I(_ => Task.FromResult(21)),
+            task.I(async _ => { await Task.Yield(); return 21; }),
+            task.I(_ => Pipe(Task.FromResult(21))),
+            task.I((_, ct) => Task.FromResult(21)),
+            valueTask.I(_ => 21),
+            valueTask.I(_ => Task.FromResult(21)),
+            valueTask.I(async _ => { await Task.Yield(); return 21; }),
+            valueTask.I(_ => Pipe(Task.FromResult(21))),
+            valueTask.I((_, ct) => Task.FromResult(21)),
+        ];
+        foreach (var stage in stages)
+            Assert.Equal(42, await stage.I(v => v * 2));
+    }
+
+    [Fact]
+    public async Task TasksWithoutAResult_InOneChain_RunOneAfterTheOther()
+    {
+        var log = new List<string>();
+        async Task Save(int value) { await Task.Yield(); log.Add($"saved {value}"); }
+        async Task Notify() { log.Add("notifying"); await Task.Yield(); log.Add("notified"); }
+        async ValueTask Close() { await Task.Yield(); log.Add("closed"); }
+
+        Assert.Equal(4, await 1.I(Save).I(_ => Notify()).I(_ => Close()).I(_ => log.Count));
+        Assert.Equal(["saved 1", "notifying", "notified", "closed"], log);
     }
 
     [Fact]
@@ -219,6 +258,8 @@ public class StructuredConcurrencyAwaitedStagesTests : StructuredConcurrencyTest
 
         static Task[] StagesWith<TResult>(Func<int, TResult> work) =>
         [
+            Task.CompletedTask.I(_ => work(1)),
+            default(ValueTask).I(_ => work(1)),
             Task.FromResult(1).I(v => work(v)),
             Pipe(Task.FromResult(1)).I(v => work(v)),
             Task.FromResult((1, 2)).I((a, b) => work(a + b)),
@@ -262,6 +303,7 @@ public class StructuredConcurrencyAwaitedStagesTests : StructuredConcurrencyTest
             return 5;
         }
 
+        await New().I(valueTask => valueTask.AsTask());
         Assert.Equal(5, await New().I(AwaitAgain));
         Assert.Equal(5, await New().I(valueTask => Pipe(AwaitAgain(valueTask))));
         Assert.Equal(5, await New().I((valueTask, ct) => AwaitAgain(valueTask)));

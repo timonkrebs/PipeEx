@@ -192,18 +192,14 @@ public Task<int> Calc(int x) => x.I(FuncXAsync)
                                  .I(FuncYAsync);
 ```
 
-Every stage waits for the one before it, even if it ignores its value. A plain `Task` or `ValueTask` that a
-function returns is awaited too, so its failure is not lost. Only a `ValueTask<T>` is passed on as it is:
-write `async v => await …` for it.
-
-A pipe can also start with a plain `Task`:
+Every stage waits for the one before it, even if it ignores its value. A plain `Task` or `ValueTask` is awaited
+too, whether a function returns it or the pipe starts with it, so its failure is not lost:
 
 ```csharp
-SaveAsync(x).I(_ => LoadAsync(x));   // waits for SaveAsync first
+SaveAsync(x).I(_ => NotifyAsync());   // waits for SaveAsync first
 ```
 
-This needs a function that returns a `Task<T>` or a pipe. For any other one, for example if its result is a
-plain `Task` too, C# takes the `I` of `PipeEx` if that is imported, which does not wait.
+Only a `ValueTask<T>` is passed on as it is. Add `.AsTask()` to it.
 
 If the source is a `Task<T>` and `PipeEx` is imported too, a function that fits both the task and its result,
 such as `_ => NotifyAsync()` or `v => v.Let(…)`, is an ambiguous call for C#. Give the parameter its type there:
