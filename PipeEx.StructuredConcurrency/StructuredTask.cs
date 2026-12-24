@@ -9,8 +9,8 @@ public abstract class StructuredTask
 {
     internal bool MustHandleDisposing { get; set; }
 
-    // The values that Let has started in this pipe. Later stages do not wait for them, but the end of the
-    // pipe does, see StructuredTask<T>.Completion.
+    // The values that Let has started in this pipe. A stage that does not take them does not wait for them, but
+    // the end of the pipe does, see StructuredTask<T>.Completion.
     internal Task[] DeferredTasks { get; private protected set; } = [];
 
     internal Disposal Disposal { get; }
@@ -153,7 +153,7 @@ public class StructuredTask<T> : StructuredTask, IDisposable
     internal override Task RunInside(StructuredTask? outer, CancellationToken ct) => StructuredConcurrency.RunInnerStructured(this, outer, ct);
 
     // The end of the pipe, which is what callers await: the result, but only once every Let value is there
-    // too. Otherwise a value that no Await joins could be left running, and its failure would get lost.
+    // too. Otherwise a value that no stage takes could be left running, and its failure would get lost.
     // Created on demand, because only the last stage of a pipe needs it.
     private Task<T> Completion => completion ??= DeferredTasks.Length == 0 ? Task : AwaitDeferredTasks();
 
@@ -203,12 +203,12 @@ public class StructuredTask<T> : StructuredTask, IDisposable
     public StructuredTask<TResult> I<TResult>(Func<T, StructuredTask<TResult>> func) => StructuredConcurrency.I(this, func);
 }
 
-/// <summary>A pipe with a value that <c>Let</c> has added. <c>Await</c> joins it with the result.</summary>
+/// <summary>A pipe with a value that <c>Let</c> has added. The next stage can take it as a further parameter.</summary>
 /// <typeparam name="T">The type of the result.</typeparam>
 /// <typeparam name="TDeferred">The type of the value.</typeparam>
 public class StructuredDeferredTask<T, TDeferred> : StructuredTask<T>
 {
-    internal readonly Task<TDeferred> deferredTask1;
+    private protected readonly Task<TDeferred> deferredTask1;
 
     // Let on a value: starts a pipe.
     internal StructuredDeferredTask(Task<T> task, Task<TDeferred> deferredTask, CancellationTokenSource cancellationTokenSource)
@@ -221,19 +221,93 @@ public class StructuredDeferredTask<T, TDeferred> : StructuredTask<T>
     // Continues a chain that already has the value, like StructuredTask<T>.Continue.
     internal StructuredDeferredTask(StructuredDeferredTask<T, TDeferred> source)
         : base(source.Task, source) { deferredTask1 = source.deferredTask1; }
+
+    // The result together with the value, so that the overloads for a tuple can do the rest. On a cancelled pipe,
+    // they would throw only after this new pipe has taken over the duty to dispose, so this checks before that.
+    private StructuredTask<(T, TDeferred)> Joined()
+    {
+        CancellationTokenSource.Token.ThrowIfCancellationRequested();
+        return new StructuredTask<(T, TDeferred)>(Join(), this);
+
+        async Task<(T, TDeferred)> Join() =>
+            (await Task.ConfigureAwait(false), await deferredTask1.ConfigureAwait(false));
+    }
+
+    // Right after a Let, further parameters of a function mean its value. These overloads are members, so they win
+    // over the ones for a tuple or a token if a function fits both.
+
+    /// <inheritdoc cref="StructuredConcurrency.I{TSource, TResult}(StructuredTask{TSource}, Func{TSource, TResult})"/>
+    /// <remarks>The stage also waits for the value that <c>Let</c> has added. <paramref name="func"/> gets it as its second parameter.</remarks>
+    public StructuredTask<TResult> I<TResult>(Func<T, TDeferred, TResult> func) => Joined().I(func);
+
+    /// <inheritdoc cref="StructuredConcurrency.I{TSource, TResult}(StructuredTask{TSource}, Func{TSource, Task{TResult}})"/>
+    /// <remarks>The stage also waits for the value that <c>Let</c> has added. <paramref name="func"/> gets it as its second parameter.</remarks>
+    public StructuredTask<TResult> I<TResult>(Func<T, TDeferred, Task<TResult>> func) => Joined().I(func);
+
+    /// <inheritdoc cref="StructuredConcurrency.I{TSource, TResult}(StructuredTask{TSource}, Func{TSource, StructuredTask{TResult}})"/>
+    /// <remarks>The stage also waits for the value that <c>Let</c> has added. <paramref name="func"/> gets it as its second parameter.</remarks>
+    /// <exception cref="OperationCanceledException">The pipe has already been cancelled.</exception>
+    public StructuredTask<TResult> I<TResult>(Func<T, TDeferred, StructuredTask<TResult>> func) => Joined().I(func);
+
+    /// <inheritdoc cref="StructuredConcurrency.I{TSource, TResult}(StructuredTask{TSource}, Func{TSource, CancellationToken, Task{TResult}})"/>
+    /// <remarks>The stage also waits for the value that <c>Let</c> has added. <paramref name="func"/> gets it as its second parameter.</remarks>
+    [OverloadResolutionPriority(-1)]
+    public StructuredTask<TResult> I<TResult>(Func<T, TDeferred, CancellationToken, Task<TResult>> func) => Joined().I(func);
 }
 
-/// <summary>A pipe with two values that <c>Let</c> has added. <c>Await</c> joins them with the result.</summary>
+/// <summary>
+/// A pipe with two values that <c>Let</c> has added. The next stage can take them as further parameters.
+/// </summary>
 /// <typeparam name="T">The type of the result.</typeparam>
 /// <typeparam name="TDeferred1">The type of the first value.</typeparam>
 /// <typeparam name="TDeferred2">The type of the second value.</typeparam>
 public class StructuredDeferredTask<T, TDeferred1, TDeferred2> : StructuredDeferredTask<T, TDeferred1>
 {
-    internal readonly Task<TDeferred2> deferredTask2;
+    private readonly Task<TDeferred2> deferredTask2;
 
     // Let on a chain that has one value: adds the second one.
     internal StructuredDeferredTask(StructuredDeferredTask<T, TDeferred1> source, Task<TDeferred2> deferredTask)
         : base(source) { deferredTask2 = AddDeferred(deferredTask); }
+
+    private StructuredTask<(T, TDeferred1, TDeferred2)> Joined()
+    {
+        CancellationTokenSource.Token.ThrowIfCancellationRequested();
+        return new StructuredTask<(T, TDeferred1, TDeferred2)>(Join(), this);
+
+        async Task<(T, TDeferred1, TDeferred2)> Join() =>
+            (await Task.ConfigureAwait(false), await deferredTask1.ConfigureAwait(false), await deferredTask2.ConfigureAwait(false));
+    }
+
+    /// <inheritdoc cref="StructuredConcurrency.I{TSource, TResult}(StructuredTask{TSource}, Func{TSource, TResult})"/>
+    /// <remarks>The stage also waits for the two values that <c>Let</c> has added. <paramref name="func"/> gets them after the result.</remarks>
+    public StructuredTask<TResult> I<TResult>(Func<T, TDeferred1, TDeferred2, TResult> func) => Joined().I(func);
+
+    /// <inheritdoc cref="StructuredConcurrency.I{TSource, TResult}(StructuredTask{TSource}, Func{TSource, Task{TResult}})"/>
+    /// <remarks>The stage also waits for the two values that <c>Let</c> has added. <paramref name="func"/> gets them after the result.</remarks>
+    public StructuredTask<TResult> I<TResult>(Func<T, TDeferred1, TDeferred2, Task<TResult>> func) => Joined().I(func);
+
+    /// <inheritdoc cref="StructuredConcurrency.I{TSource, TResult}(StructuredTask{TSource}, Func{TSource, StructuredTask{TResult}})"/>
+    /// <remarks>The stage also waits for the two values that <c>Let</c> has added. <paramref name="func"/> gets them after the result.</remarks>
+    /// <exception cref="OperationCanceledException">The pipe has already been cancelled.</exception>
+    public StructuredTask<TResult> I<TResult>(Func<T, TDeferred1, TDeferred2, StructuredTask<TResult>> func) => Joined().I(func);
+
+    /// <inheritdoc cref="StructuredConcurrency.I{TSource, TResult}(StructuredTask{TSource}, Func{TSource, CancellationToken, Task{TResult}})"/>
+    /// <remarks>The stage also waits for the two values that <c>Let</c> has added. <paramref name="func"/> gets them after the result.</remarks>
+    [OverloadResolutionPriority(-1)]
+    public StructuredTask<TResult> I<TResult>(Func<T, TDeferred1, TDeferred2, CancellationToken, Task<TResult>> func) => Joined().I(func);
+
+    // The inherited overloads would silently leave out the second value, for example if the function in
+    // x.Let(A).Let(B).I((a, b) => ...) is meant for the two values, and not for x and the first one.
+    private const string TakeBothOrNone = "this pipe has two Let values, and a stage takes both or none: .I((source, a, b) => ...). Use a discard for one that you do not need.";
+
+    /// <summary>Not supported: a stage takes both <c>Let</c> values or none.</summary>
+    [Obsolete(TakeBothOrNone, true)]
+    public new StructuredTask<TResult> I<TResult>(Func<T, TDeferred1, TResult> func) => throw new NotSupportedException();
+
+    /// <summary>Not supported: a stage takes both <c>Let</c> values or none.</summary>
+    [OverloadResolutionPriority(-1)]
+    [Obsolete(TakeBothOrNone, true)]
+    public new StructuredTask<TResult> I<TResult>(Func<T, TDeferred1, CancellationToken, Task<TResult>> func) => throw new NotSupportedException();
 }
 
 /// <summary>

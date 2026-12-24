@@ -5,9 +5,9 @@ using PipeEx.StructuredConcurrency;
 // (see StructuredConcurrencyOverloadResolutionTests).
 namespace Consumer.Tests;
 
-// A value that Let has started belongs to the pipe, even if no Await joins it: later stages do not wait for
+// A value that Let has started belongs to the pipe, even if no stage takes it: later stages do not wait for
 // it, but the pipe ends only when the value is there, and fails if it fails.
-public class StructuredConcurrencyLetWithoutAwaitTests : StructuredConcurrencyTestBase
+public class StructuredConcurrencyLetValueTests : StructuredConcurrencyTestBase
 {
     [Fact]
     public async Task FailureOfTheLetValue_FailsThePipe()
@@ -60,8 +60,8 @@ public class StructuredConcurrencyLetWithoutAwaitTests : StructuredConcurrencyTe
             1.I(_ => Failing()),
             Job().I((int _) => Failing()),
             Pipe(Job()).I(_ => Failing()),
-            1.Let(_ => Failing()).Await((a, b) => a + b),
-            Pipe(Job()).Let(_ => Failing()).Await((a, b) => a + b),
+            1.Let(_ => Failing()).I((a, b) => a + b),
+            Pipe(Job()).Let(_ => Failing()).I((a, b) => a + b),
         ];
         await AssertAllEnd([.. pipes], TaskStatus.Faulted);
     }
@@ -170,7 +170,7 @@ public class StructuredConcurrencyLetWithoutAwaitTests : StructuredConcurrencyTe
             await Assert.ThrowsAsync<ArgumentException>(async () =>
                 await 1.Let(() => FailAsync(message)).Let(() => FailAsync(message)).I(_ => failed));
             await Assert.ThrowsAsync<ArgumentException>(async () =>
-                await Pipe(failed).Let(() => FailAsync(message)).Let(() => FailAsync(message)).Await((a, b, c) => a + b + c));
+                await Pipe(failed).Let(() => FailAsync(message)).Let(() => FailAsync(message)).I((a, b, c) => a + b + c));
         }
     }
 }

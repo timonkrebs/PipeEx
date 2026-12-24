@@ -25,7 +25,7 @@ PipeEx is a lightweight C# library that enables fluent, pipe-like function chain
 - **Asynchronous Support:** Seamlessly chains both synchronous and asynchronous operations (`Task<T>`).
 - **Conditional Expressions:** Express if / else if / else logic, conditional side effects and guards as fluent expressions, synchronously or asynchronously.
 - **Result Chaining:** Railway oriented chaining of methods that can succeed or fail, without exceptions for control flow.
-- **Structured Concurrency:** Run asynchronous steps concurrently with `Let` / `Await` and flow a cancellation token along the pipe — and into each stage's job, so work already in flight can be cancelled, not just observed between stages.
+- **Structured Concurrency:** Run asynchronous steps concurrently with `Let` and flow a cancellation token along the pipe — and into each stage's job, so work already in flight can be cancelled, not just observed between stages.
 - **Simplified Code:** Reduces nesting and complexity, making your code easier to maintain.
 - **Lightweight:** No dependencies without compromising on expressiveness.
 
@@ -228,46 +228,44 @@ concurrently running `Let` observes the token and is interrupted too:
 ```csharp
 x.Let((v, ct) => LoadAAsync(v, ct))      // started immediately, observes the token while running
  .Let((v, ct) => LoadBAsync(v, ct))
- .Await((source, a, b) => source + a + b);
+ .I((source, a, b) => source + a + b);
 ```
 
 If a stage fits both with and without the token, PipeEx uses it without: `x.I(FetchAsync)` calls
 `FetchAsync(v)` even when a `FetchAsync(v, ct)` exists too. Write `(v, ct) => FetchAsync(v, ct)` to pass
 the token on. Likewise, `(a, b) => …` on a two-element tuple means its two elements, unless `b` is used
-as a token.
+as a token. Right after a `Let`, it means the whole tuple and the value of the `Let`.
 
 Cancelling a pipe also cancels the pipes that its stages have returned. If several pipes need the same result,
 share it as a `Task<T>`. Otherwise, cancelling one of them cancels it for all.
 
-#### Concurrent async-let with `Let` / `Await`
+#### Concurrent async-let with `Let`
 
-`Let` starts an additional asynchronous computation that runs concurrently with the source, and
-`Await` joins them back together once you need the results (inspired by Swift's `async let`):
+`Let` starts an additional asynchronous computation that runs concurrently with the source (inspired by
+Swift's `async let`). The next stage takes its value as a further parameter:
 
 ```csharp
 public Task<int> Combine(int x) =>
     x.Let(() => LoadAAsync(x))    // started immediately, runs concurrently
      .Let(() => LoadBAsync(x))    // also started immediately
-     .Await((source, a, b) => source + a + b);
+     .I((source, a, b) => source + a + b);
 ```
 
-`Await` awaits the source and every deferred result; the first failure propagates, and any deferred
-result the projection never reached is still observed in the background (so nothing surfaces as an
-unobserved task exception). If the projection returns a task or another pipe, that is awaited too, so its
-failure is not lost. The projection is free to ignore any argument it does not need:
+That stage starts once the source and all values are there. The first failure ends the pipe, and any later
+one is still observed in the background (so nothing surfaces as an unobserved task exception). A stage takes
+all values or none, so use a discard for one that it does not need:
 
 ```csharp
 x.Let(() => LoadAAsync(x))
  .Let(() => LoadBAsync(x))
- .Await((source, _, b) => source + b);   // LoadAAsync's result is awaited but not used here
+ .I((source, _, b) => source + b);   // LoadAAsync's result is awaited but not used here
 ```
 
-`Await` returns an ordinary pipe again: continue it with `I`, or add new `Let` values. A pipe can have at
-most two of them at a time, so a third one before the `Await` is a compile error.
+Only the stage right after the `Let` can take its value. A pipe can have at most two of them at a time, so a
+third `Let` before that stage is a compile error.
 
-A pipe also waits for a `Let` value that no `Await` joins. The stages after the `Let` run alongside it, but
-the pipe ends only when the value is there, and fails if it fails. As with `Await`, the first failure of a
-stage ends the pipe right away.
+A pipe also waits for a value that no stage takes. The stages after the `Let` run alongside it, but the pipe
+ends only when the value is there, and fails if it fails. If a stage fails first, the pipe ends right away.
 
 ```csharp
 x.Let(() => LoadAAsync(x))   // runs alongside FuncXAsync
