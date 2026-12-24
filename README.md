@@ -192,11 +192,21 @@ public Task<int> Calc(int x) => x.I(FuncXAsync)
                                  .I(FuncYAsync);
 ```
 
-Every stage waits for the one before it, even if it ignores its value. A function that returns a plain
-`Task` is awaited too, so its failure is not lost. A `ValueTask` is not: write `async v => await …` for it.
+Every stage waits for the one before it, even if it ignores its value. A plain `Task` or `ValueTask` that a
+function returns is awaited too, so its failure is not lost. Only a `ValueTask<T>` is passed on as it is:
+write `async v => await …` for it.
 
-If the source is a `Task<T>` and `PipeEx` is imported too, C# cannot tell whether `_ => NotifyAsync()` is
-meant for the task or for its result, and reports an ambiguous call. Give the parameter its type there:
+A pipe can also start with a plain `Task`:
+
+```csharp
+SaveAsync(x).I(_ => LoadAsync(x));   // waits for SaveAsync first
+```
+
+This needs a function that returns a `Task<T>` or a pipe. For any other one, for example if its result is a
+plain `Task` too, C# takes the `I` of `PipeEx` if that is imported, which does not wait.
+
+If the source is a `Task<T>` and `PipeEx` is imported too, a function that fits both the task and its result,
+such as `_ => NotifyAsync()` or `v => v.Let(…)`, is an ambiguous call for C#. Give the parameter its type there:
 
 ```csharp
 LoadAsync(id).I((int _) => NotifyAsync());   // waits for LoadAsync first
@@ -259,6 +269,16 @@ all values or none, so use a discard for one that it does not need:
 x.Let(() => LoadAAsync(x))
  .Let(() => LoadBAsync(x))
  .I((source, _, b) => source + b);   // LoadAAsync's result is awaited but not used here
+```
+
+The source can also be a `Task<T>` or a pipe. A function without parameters starts right away, one with a
+parameter once the result is there:
+
+```csharp
+LoadOrderAsync(id)
+    .Let(() => LoadRatesAsync())                         // runs alongside LoadOrderAsync
+    .Let(order => LoadCustomerAsync(order.CustomerId))   // starts with the loaded order
+    .I((order, rates, customer) => CreateInvoice(order, rates, customer));
 ```
 
 Only the stage right after the `Let` can take its value. A pipe can have at most two of them at a time, so a

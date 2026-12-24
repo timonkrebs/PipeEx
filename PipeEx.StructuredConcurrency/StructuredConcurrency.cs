@@ -9,27 +9,37 @@ namespace PipeEx.StructuredConcurrency;
 public static partial class StructuredConcurrency
 {
     /// <summary>Starts a pipe: applies the asynchronous <paramref name="func"/> to <paramref name="source"/>.</summary>
+    /// <remarks>If <paramref name="source"/> is a task without a result, the pipe waits for it first.</remarks>
     [OverloadResolutionPriority(1)]
-    public static async StructuredTask<TResult> I<TSource, TResult>(this TSource source, Func<TSource, Task<TResult>> func)
+    public static StructuredTask<TResult> I<TSource, TResult>(this TSource source, Func<TSource, Task<TResult>> func)
     {
-        return await func(source).ConfigureAwait(false);
+        return WaitForPlainTask(source)?.I(func) ?? Start(source, func);
+
+        static async StructuredTask<TResult> Start(TSource source, Func<TSource, Task<TResult>> func) =>
+            await func(source).ConfigureAwait(false);
     }
 
     /// <summary>Starts a pipe: the one that <paramref name="func"/> returns for <paramref name="source"/>.</summary>
+    /// <inheritdoc cref="I{TSource, TResult}(TSource, Func{TSource, Task{TResult}})"/>
     public static StructuredTask<TResult> I<TSource, TResult>(this TSource source, Func<TSource, StructuredTask<TResult>> func)
-    {
-        return func(source);
-    }
+        => WaitForPlainTask(source)?.I(func) ?? func(source);
 
-    // The overloads for a Task or StructuredTask source outrank the ones for a plain value. Otherwise a stage
-    // that ignores its value, e.g. task.I(async _ => await NotifyAsync()), would take the task itself for the
-    // value: it would start before the task has finished, and a failure of the task would get lost.
+    // A pipe that waits for the source if it is a task without a result, otherwise null. Such a task has nothing
+    // to pass on, so a function after it can only mean: once the task has ended. A Task<T> is different. It only
+    // gets here if the function takes the task itself, for example to add a timeout, and then nothing may wait.
+    private static StructuredTask<TSource>? WaitForPlainTask<TSource>(TSource source) =>
+        typeof(TSource) == typeof(Task) || typeof(TSource) == typeof(ValueTask) ? new(Completed(source)) : null;
+
+    // Here and on Let, the overloads for a Task or StructuredTask source outrank the ones for a plain value.
+    // Otherwise a function that ignores its value, e.g. task.I(async _ => await NotifyAsync()), would take the task
+    // itself for the value: it would start before the task has finished, and a failure of the task would get lost.
     // The I members of StructuredTask<T> do the same against the I of the PipeEx package.
     // A Task becomes a pipe first, so that a stage works the same way on both.
 
     /// <summary>
     /// Adds a stage to the pipe: applies <paramref name="func"/> to the result of the previous one. The stage also
-    /// waits for a <see cref="Task"/> that <paramref name="func"/> returns, but not for a <see cref="ValueTask"/>.
+    /// waits for a <see cref="Task"/> or <see cref="ValueTask"/> that <paramref name="func"/> returns, but not for a
+    /// <see cref="ValueTask{TResult}"/>.
     /// </summary>
     [OverloadResolutionPriority(2)]
     public static StructuredTask<TResult> I<TSource, TResult>(this Task<TSource> source, Func<TSource, TResult> func)
@@ -86,9 +96,10 @@ public static partial class StructuredConcurrency
     /// <paramref name="func"/> also gets the token of the pipe, so that cancelling the pipe can interrupt it while it
     /// is running.
     /// </summary>
+    /// <inheritdoc cref="I{TSource, TResult}(TSource, Func{TSource, Task{TResult}})"/>
     [OverloadResolutionPriority(-4)]
     public static StructuredTask<TResult> I<TSource, TResult>(this TSource source, Func<TSource, CancellationToken, Task<TResult>> func)
-        => I(new StructuredTask<TSource>(Task.FromResult(source)), func);
+        => I(WaitForPlainTask(source) ?? new StructuredTask<TSource>(Task.FromResult(source)), func);
 
     /// <summary>
     /// Adds a stage to the pipe: applies the asynchronous <paramref name="func"/> to the result of the previous one.
@@ -120,10 +131,10 @@ public static partial class StructuredConcurrency
 
     /// <summary>
     /// Completes with <paramref name="result"/>, after waiting for it if it is a task or a pipe itself. A
-    /// function that returns a plain <see cref="Task"/> has no value to pass on, so it binds to the overloads
-    /// for synchronous functions. What it returns still belongs to the stage: the stage ends, fails or is
-    /// cancelled with it. A pipe also belongs to <paramref name="outer"/>, see
-    /// <see cref="RunInnerStructured"/>. The same goes for a task that <c>Let</c> gets as its source.
+    /// function that returns a plain <see cref="Task"/> or <see cref="ValueTask"/> has no value to pass on, so it
+    /// binds to the overloads for synchronous functions. What it returns still belongs to the stage: the stage
+    /// ends, fails or is cancelled with it. A pipe also belongs to <paramref name="outer"/>, see
+    /// <see cref="RunInnerStructured"/>. The same goes for a task that a pipe starts with.
     /// </summary>
     private static async Task<TResult> Completed<TResult>(TResult result, StructuredTask? outer = null, CancellationToken ct = default)
     {
@@ -131,6 +142,12 @@ public static partial class StructuredConcurrency
             await task.ConfigureAwait(false);
         else if (result is StructuredTask inner)
             await inner.RunInside(outer, ct).ConfigureAwait(false);
+        else if (typeof(TResult) == typeof(ValueTask))
+        {
+            // It can only be awaited once, so what follows gets another one that has already ended.
+            await ((ValueTask)(object)result!).ConfigureAwait(false);
+            return (TResult)(object)default(ValueTask);
+        }
         return result;
     }
 
@@ -264,13 +281,15 @@ public static partial class StructuredConcurrency
     /// </summary>
     /// <remarks>
     /// If no stage takes the value, the pipe waits for it at its end. If the value fails, so does the pipe.
+    /// If <paramref name="source"/> is a task without a result, only a function without parameters starts right away.
     /// </remarks>
     public static StructuredDeferredTask<TSource, TDeferred> Let<TSource, TDeferred>(this TSource source, Func<Task<TDeferred>> func) =>
         new StructuredDeferredTask<TSource, TDeferred>(Completed(source), func(), new CancellationTokenSource());
 
     /// <inheritdoc cref="Let{TSource, TDeferred}(TSource, Func{Task{TDeferred}})"/>
     public static StructuredDeferredTask<TSource, TDeferred> Let<TSource, TDeferred>(this TSource source, Func<TSource, Task<TDeferred>> func) =>
-        new StructuredDeferredTask<TSource, TDeferred>(Completed(source), func(source), new CancellationTokenSource());
+        WaitForPlainTask(source)?.Let(func)
+        ?? new StructuredDeferredTask<TSource, TDeferred>(Completed(source), func(source), new CancellationTokenSource());
 
     /// <summary>
     /// Starts a pipe with <paramref name="source"/> and adds a value to it: the asynchronous <paramref name="func"/>
@@ -282,6 +301,9 @@ public static partial class StructuredConcurrency
     [OverloadResolutionPriority(-4)]
     public static StructuredDeferredTask<TSource, TDeferred> Let<TSource, TDeferred>(this TSource source, Func<TSource, CancellationToken, Task<TDeferred>> func)
     {
+        if (WaitForPlainTask(source) is { } pipe)
+            return pipe.Let(func);
+
         var cts = new CancellationTokenSource();
         try
         {
@@ -303,6 +325,11 @@ public static partial class StructuredConcurrency
     /// <remarks>
     /// If no stage takes the value, the pipe waits for it at its end. If the value fails, so does the pipe.
     /// </remarks>
+    [OverloadResolutionPriority(1)]
+    public static StructuredDeferredTask<TSource, TDeferred> Let<TSource, TDeferred>(this Task<TSource> source, Func<TSource, Task<TDeferred>> func)
+        => new StructuredTask<TSource>(source).Let(func);
+
+    /// <inheritdoc cref="Let{TSource, TDeferred}(Task{TSource}, Func{TSource, Task{TDeferred}})"/>
     /// <exception cref="OperationCanceledException">The pipe has already been cancelled.</exception>
     [OverloadResolutionPriority(1)]
     public static StructuredDeferredTask<TSource, TDeferred> Let<TSource, TDeferred>(this StructuredTask<TSource> source, Func<TSource, Task<TDeferred>> func)
@@ -314,7 +341,13 @@ public static partial class StructuredConcurrency
     /// <paramref name="func"/> also gets the token of the pipe, so that cancelling the pipe can interrupt it while it
     /// is running.
     /// </summary>
-    /// <inheritdoc cref="Let{TSource, TDeferred}(StructuredTask{TSource}, Func{TSource, Task{TDeferred}})"/>
+    /// <inheritdoc cref="Let{TSource, TDeferred}(Task{TSource}, Func{TSource, Task{TDeferred}})"/>
+    [OverloadResolutionPriority(-3)]
+    public static StructuredDeferredTask<TSource, TDeferred> Let<TSource, TDeferred>(this Task<TSource> source, Func<TSource, CancellationToken, Task<TDeferred>> func)
+        => new StructuredTask<TSource>(source).Let(func);
+
+    /// <inheritdoc cref="Let{TSource, TDeferred}(Task{TSource}, Func{TSource, CancellationToken, Task{TDeferred}})"/>
+    /// <exception cref="OperationCanceledException">The pipe has already been cancelled.</exception>
     // Ranked below the deferred-source overload, which has to win when chaining onto a deferred task.
     [OverloadResolutionPriority(-3)]
     public static StructuredDeferredTask<TSource, TDeferred> Let<TSource, TDeferred>(this StructuredTask<TSource> source, Func<TSource, CancellationToken, Task<TDeferred>> func)
@@ -324,7 +357,12 @@ public static partial class StructuredConcurrency
     /// Adds a value to the pipe: the asynchronous <paramref name="func"/> starts right away and runs alongside the
     /// stages. The next stage can take its result as a further parameter.
     /// </summary>
-    /// <inheritdoc cref="Let{TSource, TDeferred}(StructuredTask{TSource}, Func{TSource, Task{TDeferred}})"/>
+    /// <inheritdoc cref="Let{TSource, TDeferred}(Task{TSource}, Func{TSource, Task{TDeferred}})"/>
+    public static StructuredDeferredTask<TSource, TDeferred> Let<TSource, TDeferred>(this Task<TSource> source, Func<Task<TDeferred>> func)
+        => new StructuredTask<TSource>(source).Let(func);
+
+    /// <inheritdoc cref="Let{TSource, TDeferred}(Task{TSource}, Func{Task{TDeferred}})"/>
+    /// <exception cref="OperationCanceledException">The pipe has already been cancelled.</exception>
     // The job starts right away, so check first: on a cancelled pipe, nothing would wait for it.
     public static StructuredDeferredTask<TSource, TDeferred> Let<TSource, TDeferred>(this StructuredTask<TSource> source, Func<Task<TDeferred>> func)
     {
@@ -405,6 +443,9 @@ public static partial class StructuredConcurrency
     /// <inheritdoc cref="Let{TSource, TDeferred}(TSource, Func{Task{TDeferred}})"/>
     public static StructuredDeferredTask<TSource, TDeferred> Let<TSource, TDeferred>(this TSource source, Func<TSource, StructuredTask<TDeferred>> func)
     {
+        if (WaitForPlainTask(source) is { } pipe)
+            return pipe.Let(func);
+
         // Invoke the factory eagerly so its synchronous exceptions surface at the Let call site, matching
         // the Task-returning value-source Let overload.
         var inner = func(source);
@@ -417,7 +458,13 @@ public static partial class StructuredConcurrency
     /// that it returns runs alongside the next ones. The next stage can take its result as a further parameter.
     /// Cancelling the pipe also cancels the returned one.
     /// </summary>
-    /// <inheritdoc cref="Let{TSource, TDeferred}(StructuredTask{TSource}, Func{TSource, Task{TDeferred}})"/>
+    /// <inheritdoc cref="Let{TSource, TDeferred}(Task{TSource}, Func{TSource, Task{TDeferred}})"/>
+    [OverloadResolutionPriority(1)]
+    public static StructuredDeferredTask<TSource, TDeferred> Let<TSource, TDeferred>(this Task<TSource> source, Func<TSource, StructuredTask<TDeferred>> func)
+        => new StructuredTask<TSource>(source).Let(func);
+
+    /// <inheritdoc cref="Let{TSource, TDeferred}(Task{TSource}, Func{TSource, StructuredTask{TDeferred}})"/>
+    /// <exception cref="OperationCanceledException">The pipe has already been cancelled.</exception>
     [OverloadResolutionPriority(1)]
     public static StructuredDeferredTask<TSource, TDeferred> Let<TSource, TDeferred>(this StructuredTask<TSource> source, Func<TSource, StructuredTask<TDeferred>> func)
     {
