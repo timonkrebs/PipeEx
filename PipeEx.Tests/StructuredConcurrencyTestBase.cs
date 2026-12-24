@@ -41,7 +41,7 @@ public abstract class StructuredConcurrencyTestBase
         });
     }
 
-    // Every kind of Let: on a value, on a pipe and on a chain that already has a value.
+    // Every kind of Let: on a value, on a task, on a pipe and on a chain that already has a value.
     protected static StructuredTask<int>[] Lets(Func<Task<int>> job) =>
     [
         1.Let(() => job()),
@@ -49,6 +49,10 @@ public abstract class StructuredConcurrencyTestBase
         1.Let((_, ct) => job()),
         1.Let(_ => Pipe(job())),
         1.Let(_ => 2.Let(() => job())),
+        Job().Let(() => job()),
+        Job().Let(_ => job()),
+        Job().Let((_, ct) => job()),
+        Job().Let(_ => Pipe(job())),
         Pipe(Job()).Let(() => job()),
         Pipe(Job()).Let(_ => job()),
         Pipe(Job()).Let((_, ct) => job()),

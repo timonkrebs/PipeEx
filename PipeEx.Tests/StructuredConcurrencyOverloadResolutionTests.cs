@@ -39,6 +39,7 @@ public class StructuredConcurrencyOverloadResolutionTests
     public async Task Let_JobWithTokenOverload_RunsTheTokenFreeOne()
     {
         Assert.Equal("5", await 5.Let(Job).I((_, d) => d));
+        Assert.Equal("5", await Task.FromResult(5).Let(Job).I((_, d) => d));
         Assert.Equal("5", await Pipe(Task.FromResult(5)).Let(Job).I((_, d) => d));
         Assert.Equal("5 and 5", await 5.Let(Job).Let(Job).I((_, d1, d2) => $"{d1} and {d2}"));
     }

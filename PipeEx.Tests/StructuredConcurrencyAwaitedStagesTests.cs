@@ -1,3 +1,4 @@
+using System.Threading.Tasks.Sources;
 using PipeEx;
 using PipeEx.StructuredConcurrency;
 
@@ -52,6 +53,66 @@ public class StructuredConcurrencyAwaitedStagesTests : StructuredConcurrencyTest
         chain.I((_, _, _, ct) => { started(); return Task.FromResult(0); }),
     ];
 
+    // Everything that has to wait for the task that the pipe starts with. A task without a result has nothing to
+    // pass on. All that a function can get is the task itself, once it has ended.
+    private static Task[] FunctionsAfterATask(Task<int> task, Action started, bool cancel = false)
+    {
+        Task plainTask = task;
+        ValueTask NewValueTask() => new(task);
+        Task<int> Run() { started(); return Job(); }
+        Task Started<T>(StructuredTask<T> pipe)
+        {
+            if (cancel) pipe.CancellationTokenSource.Cancel();
+            return pipe;
+        }
+
+        return
+        [
+            Started(task.I((int _) => Run())),
+            Started(task.I((int _) => Pipe(Run()))),
+            Started(task.I((_, ct) => Run())),
+            Started(task.Let(_ => Run())),
+            Started(task.Let(_ => Pipe(Run()))),
+            Started(task.Let((_, ct) => Run())),
+            Started(plainTask.I(_ => Run())),
+            Started(plainTask.I(_ => Pipe(Run()))),
+            Started(plainTask.I((_, ct) => Run())),
+            Started(plainTask.Let(_ => Run())),
+            Started(plainTask.Let(_ => Pipe(Run()))),
+            Started(plainTask.Let((_, ct) => Run())),
+            Started(NewValueTask().I(_ => Run())),
+            Started(NewValueTask().Let(_ => Run())),
+        ];
+    }
+
+    [Theory]
+    [InlineData(TaskStatus.RanToCompletion)]
+    [InlineData(TaskStatus.Faulted)]
+    [InlineData(TaskStatus.Canceled)]
+    public async Task FunctionAfterATask_RunsOnlyOnceThatTaskHasSucceeded(TaskStatus outcome)
+    {
+        var source = NewSource();
+        var started = 0;
+        var pipes = FunctionsAfterATask(source.Task, () => Interlocked.Increment(ref started));
+
+        Assert.Equal(0, started);
+        End(source, outcome);
+        await AssertAllEnd(pipes, outcome);
+        Assert.Equal(outcome == TaskStatus.RanToCompletion ? pipes.Length : 0, started);
+    }
+
+    [Fact]
+    public async Task FunctionAfterATask_PipeCancelledInTheMeantime_DoesNotRun()
+    {
+        var source = NewSource();
+        var started = 0;
+        var pipes = FunctionsAfterATask(source.Task, () => Interlocked.Increment(ref started), cancel: true);
+
+        End(source, TaskStatus.RanToCompletion);
+        await AssertAllEnd(pipes, TaskStatus.Canceled);
+        Assert.Equal(0, started);
+    }
+
     [Fact]
     public async Task I_StageIgnoringItsValue_WaitsForTheStageBefore()
     {
@@ -63,6 +124,7 @@ public class StructuredConcurrencyAwaitedStagesTests : StructuredConcurrencyTest
         [
             .. NextStages(Pipe(gate.Task), Started),
             .. NextStages(Pipe(gate.Task).Let(() => Job()), Started),
+            .. NextStages(gate.Task.Let(() => Job()), Started),
             .. StagesTakingLetValues(Pipe(gate.Task).Let(() => Job()), Started),
             .. StagesTakingLetValues(1.Let(() => gate.Task), Started),
             .. StagesTakingLetValues(1.Let(() => Job()).Let(() => gate.Task), Started),
@@ -132,33 +194,81 @@ public class StructuredConcurrencyAwaitedStagesTests : StructuredConcurrencyTest
         var never = new TaskCompletionSource<int>().Task;
         var fallback = Task.FromResult(-1);
 
-        Task<Task<int>> fromTask = never.I(t => Task.WhenAny(t, fallback));
-        Task<Task<int>> fromPipe = Pipe(never).I(p => Task.WhenAny(p, fallback));
+        Task<Task<int>>[] stages =
+        [
+            never.I(t => Task.WhenAny(t, fallback)),
+            never.I(t => Pipe(Task.WhenAny(t, fallback))),
+            never.I((t, ct) => Task.WhenAny(t, fallback)),
+            Pipe(never).I(p => Task.WhenAny(p, fallback)),
+        ];
 
-        Assert.Same(fallback, await fromTask.WaitAsync(Timeout));
-        Assert.Same(fallback, await fromPipe.WaitAsync(Timeout));
+        foreach (var stage in stages)
+            Assert.Same(fallback, await stage.WaitAsync(Timeout));
     }
 
     [Fact]
-    public async Task StageReturningAPlainTask_EndsAndFailsWithThatTask()
+    public async Task StageReturningATaskWithoutAResult_EndsAndFailsWithThatTask()
     {
         var work = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        Task Work(int value) => work.Task;
-
-        Task[] stages =
-        [
-            Task.FromResult(1).I(v => Work(v)),
-            Pipe(Task.FromResult(1)).I(v => Work(v)),
-            Task.FromResult((1, 2)).I((a, b) => Work(a + b)),
-            Pipe(Task.FromResult((1, 2))).I((a, b) => Work(a + b)),
-            1.Let(() => Task.FromResult(2)).I((a, b) => Work(a + b)),
-            1.Let(() => Task.FromResult(2)).Let(() => Task.FromResult(3)).I((a, b, c) => Work(a + b + c)),
-        ];
+        Task[] stages = [.. StagesWith(_ => work.Task), .. StagesWith(_ => new ValueTask(work.Task))];
 
         Assert.All(stages, stage => Assert.False(stage.IsCompleted));
         work.SetException(new InvalidOperationException("boom"));
         foreach (var stage in stages)
             await Assert.ThrowsAsync<InvalidOperationException>(() => stage.WaitAsync(Timeout));
+
+        static Task[] StagesWith<TResult>(Func<int, TResult> work) =>
+        [
+            Task.FromResult(1).I(v => work(v)),
+            Pipe(Task.FromResult(1)).I(v => work(v)),
+            Task.FromResult((1, 2)).I((a, b) => work(a + b)),
+            Pipe(Task.FromResult((1, 2))).I((a, b) => work(a + b)),
+            1.Let(() => Task.FromResult(2)).I((a, b) => work(a + b)),
+            1.Let(() => Task.FromResult(2)).Let(() => Task.FromResult(3)).I((a, b, c) => work(a + b + c)),
+        ];
+    }
+
+    // Like the ValueTasks of sockets and channels, this one can only be awaited once.
+    private sealed class SingleUseSource : IValueTaskSource
+    {
+        private ManualResetValueTaskSourceCore<int> core;
+
+        public static ValueTask NewValueTask()
+        {
+            var source = new SingleUseSource();
+            source.core.SetResult(0);
+            return new ValueTask(source, source.core.Version);
+        }
+
+        public void GetResult(short token)
+        {
+            core.GetResult(token);
+            core.Reset();
+        }
+
+        public ValueTaskSourceStatus GetStatus(short token) => core.GetStatus(token);
+
+        public void OnCompleted(Action<object?> continuation, object? state, short token, ValueTaskSourceOnCompletedFlags flags) =>
+            core.OnCompleted(continuation, state, token, flags);
+    }
+
+    [Fact]
+    public async Task ValueTask_ThatAStageHasWaitedFor_CanStillBeAwaited()
+    {
+        static ValueTask New() => SingleUseSource.NewValueTask();
+        static async Task<int> AwaitAgain(ValueTask valueTask)
+        {
+            await valueTask;
+            return 5;
+        }
+
+        Assert.Equal(5, await New().I(AwaitAgain));
+        Assert.Equal(5, await New().I(valueTask => Pipe(AwaitAgain(valueTask))));
+        Assert.Equal(5, await New().I((valueTask, ct) => AwaitAgain(valueTask)));
+        Assert.Equal(5, await New().Let(AwaitAgain).I((_, value) => value));
+        Assert.Equal(5, await New().Let(() => Task.FromResult(5)).I(async (valueTask, value) => { await valueTask; return value; }));
+        Assert.Equal(5, await Pipe(Job()).I(_ => New()).I(AwaitAgain));
+        await (await Pipe(Job()).I(_ => New()));
     }
 
     [Theory]
@@ -208,10 +318,43 @@ public class StructuredConcurrencyAwaitedStagesTests : StructuredConcurrencyTest
             FailAsync().Let(_ => Pipe(Job())).I((_, a) => a),
             FailAsync().Let((_, ct) => Job().WaitAsync(ct)).I((_, a) => a),
             FailAsync().Let(() => Job()).Let(() => Job()).I((_, a, b) => a + b),
+            ((Task)FailAsync()).Let(() => Job()).I((_, a) => a),
+            new ValueTask(FailAsync()).Let(() => Job()).I((_, a) => a),
         ];
 
         foreach (var chain in chains)
             await Assert.ThrowsAsync<InvalidOperationException>(() => chain.WaitAsync(Timeout));
+    }
+
+    [Fact]
+    public async Task Let_OnATask_PassesOnItsResult()
+    {
+        var task = Task.FromResult(20);
+        StructuredTask<int>[] sums =
+        [
+            task.Let(() => Task.FromResult(22)).I((a, b) => a + b),
+            task.Let(v => Task.FromResult(v + 2)).I((a, b) => a + b),
+            task.Let(async v => { await Task.Yield(); return v + 2; }).I((a, b) => a + b),
+            task.Let(v => Pipe(Task.FromResult(v + 2))).I((a, b) => a + b),
+            task.Let((v, ct) => Task.FromResult(v + 2).WaitAsync(ct)).I((a, b) => a + b),
+            task.Let(v => Task.FromResult(v - 10)).Let(v => Task.FromResult(v - 8)).I((a, b, c) => a + b + c),
+        ];
+        foreach (var sum in sums)
+            Assert.Equal(42, await sum);
+    }
+
+    [Fact]
+    public void Let_OnATask_WithoutTakingItsResult_StartsRightAway()
+    {
+        var never = NewSource().Task;
+        var started = 0;
+        Task<int> Run() { started++; return Job(); }
+
+        _ = never.Let(() => Run());
+        _ = ((Task)never).Let(() => Run());
+        _ = new ValueTask(never).Let(() => Run());
+        _ = never.Let((Task<int> _) => Run());   // takes the task itself, for example to add a timeout
+        Assert.Equal(4, started);
     }
 
     [Fact]
@@ -246,7 +389,7 @@ public class StructuredConcurrencyAwaitedStagesTests : StructuredConcurrencyTest
         StructuredTask<int>[] stages =
         [
             1.I(v => v.Let(() => Task.FromResult(3)).I((a, b) => a + b)),
-            Job().I(v => v.Let(() => Task.FromResult(3)).I((a, b) => a + b)),
+            Job().I((int v) => v.Let(() => Task.FromResult(3)).I((a, b) => a + b)),
             Pipe(Job()).I(v => v.Let(() => Task.FromResult(1)).Let(() => Task.FromResult(2)).I((a, b, c) => a + b + c)),
             Task.FromResult((1, 3)).I((x, y) => x.Let(() => Task.FromResult(y)).I((a, b) => a + b)),
             Pipe(Task.FromResult((1, 3))).I((x, y) => x.Let(() => Task.FromResult(y)).I((a, b) => a + b)),
