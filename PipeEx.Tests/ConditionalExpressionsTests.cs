@@ -115,7 +115,7 @@ public class IfExpressionsPlainTaskTests
     private static async ValueTask AwaitableOnce(Func<Task> run) => await run();
 
     [Fact]
-    public Task Test_If_TaskSource_WaitsForPlainTask() => Assert.AllAsync(Forms, async form =>
+    public Task If_AfterATask_WaitsForAPlainTask() => Assert.AllAsync(Forms, async form =>
     {
         var finished = false;
         await form(async () => { await Task.Delay(20); finished = true; });
@@ -123,11 +123,11 @@ public class IfExpressionsPlainTaskTests
     });
 
     [Fact]
-    public Task Test_If_TaskSource_ReportsFailureOfPlainTask() => Assert.AllAsync(Forms, form =>
+    public Task If_AfterATask_FailsWithAPlainTask() => Assert.AllAsync(Forms, form =>
         Assert.ThrowsAsync<TimeoutException>(() => form(async () => { await Task.Yield(); throw new TimeoutException(); })));
 
     [Fact]
-    public async Task Test_If_TaskSource_ValueTaskCanBeAwaitedAgain() =>
+    public async Task If_AfterATask_ReturnsAValueTaskThatCanStillBeAwaited() =>
         await await Task.FromResult(1).If(x => x <= 2, _ => AwaitableOnce(() => Task.Delay(1)), NotExpected<ValueTask>);
 }
 
@@ -145,21 +145,21 @@ public class IfExpressionsRejectedFunctionTests
         Assert.All(calls, call => Assert.Contains(reason, Assert.Throws<NotSupportedException>(call).Message));
 
     [Fact]
-    public void Test_If_FunctionWithoutResult_IsRejected() =>
+    public void If_RejectsAFunctionWithoutAResult() =>
         AssertRejected("has no result",
             () => 1.If(x => x <= 2, Log),
             () => 1.If(x => x <= 2, x => Log(x)),
             () => Task.FromResult(1).If(x => x <= 2, Log));
 
     [Fact]
-    public void Test_IfElse_FunctionsWithoutCommonResult_AreRejected() =>
+    public void If_RejectsFunctionsWithoutACommonResult() =>
         AssertRejected("same type of result",
             () => 1.If(x => x <= 2, Log, Log),
             () => 1.If(x => x <= 2, x => int.Abs(x), x => x.ToString()),
             () => Task.FromResult(1).If(x => x <= 2, Log, Log));
 
     [Fact]
-    public void Test_If_FunctionWithOtherParameters_IsRejected()
+    public void If_RejectsAFunctionWithOtherParameters()
     {
         EventHandler handler = (_, _) => { };
         AssertRejected("only parameter",
@@ -177,7 +177,7 @@ public class IfExpressionsRejectedFunctionTests
     }
 
     [Fact]
-    public void Test_If_RejectedFunctions_AreCompileErrors() =>
+    public void RejectedCalls_AreCompileErrors() =>
         Assert.All(typeof(IfExpressions).GetMethods().Where(method => method.ReturnType == typeof(void)),
             method => Assert.True(method.GetCustomAttribute<ObsoleteAttribute>()?.IsError));
 
