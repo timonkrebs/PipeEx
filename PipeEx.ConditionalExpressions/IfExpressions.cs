@@ -1,3 +1,5 @@
+using System.ComponentModel;
+
 namespace PipeEx.ConditionalExpressions;
 
 /// <summary>
@@ -374,6 +376,60 @@ public static class IfExpressions
     /// <returns>A task containing the result of the first matching branch, or <paramref name="value"/> if no branch matched.</returns>
     public static async Task<TResult> Else<TSource, TResult>(this Task<IfExpression<TSource, TResult>> source, TResult value)
         => (await source.ConfigureAwait(false)).Else(value);
+
+    // C# can also treat a function as a constant value. Without these overloads, If would accept the functions below as
+    // such: the call would compile, but the function would never run.
+    private const string NoResult = "If would never run this function, because it has no result. Use When instead, or Guard if an Else follows.";
+    private const string NoCommonResult = "If needs two functions with the same type of result. To run functions without a result, use Guard(...).Else(...).";
+    private const string NoParameter = "If would never run this function, because it takes no parameter. Write _ => ... instead.";
+
+    [Obsolete(NoResult, true), EditorBrowsable(EditorBrowsableState.Never)]
+    public static void If<TSource>(this TSource source, Func<TSource, bool> predicate, Action<TSource> value)
+        => throw new NotSupportedException(NoResult);
+
+    [Obsolete(NoCommonResult, true), EditorBrowsable(EditorBrowsableState.Never)]
+    public static void If<TSource>(this TSource source, Func<TSource, bool> predicate, Action<TSource> thenValue, Action<TSource> elseValue)
+        => throw new NotSupportedException(NoCommonResult);
+
+    [Obsolete(NoParameter, true), EditorBrowsable(EditorBrowsableState.Never)]
+    public static void If<TSource>(this TSource source, Func<TSource, bool> predicate, Action value)
+        => throw new NotSupportedException(NoParameter);
+
+    [Obsolete(NoParameter, true), EditorBrowsable(EditorBrowsableState.Never)]
+    public static void If<TSource>(this TSource source, Func<TSource, bool> predicate, Action thenValue, Action elseValue)
+        => throw new NotSupportedException(NoParameter);
+
+    [Obsolete(NoParameter, true), EditorBrowsable(EditorBrowsableState.Never)]
+    public static void If<TSource, TResult>(this TSource source, Func<TSource, bool> predicate, Func<TResult> value)
+        => throw new NotSupportedException(NoParameter);
+
+    [Obsolete(NoParameter, true), EditorBrowsable(EditorBrowsableState.Never)]
+    public static void If<TSource, TResult>(this TSource source, Func<TSource, bool> predicate, Func<TResult> thenValue, Func<TResult> elseValue)
+        => throw new NotSupportedException(NoParameter);
+
+    [Obsolete(NoResult, true), EditorBrowsable(EditorBrowsableState.Never)]
+    public static void If<TSource>(this Task<TSource> source, Func<TSource, bool> predicate, Action<TSource> value)
+        => throw new NotSupportedException(NoResult);
+
+    [Obsolete(NoCommonResult, true), EditorBrowsable(EditorBrowsableState.Never)]
+    public static void If<TSource>(this Task<TSource> source, Func<TSource, bool> predicate, Action<TSource> thenValue, Action<TSource> elseValue)
+        => throw new NotSupportedException(NoCommonResult);
+
+    [Obsolete(NoParameter, true), EditorBrowsable(EditorBrowsableState.Never)]
+    public static void If<TSource>(this Task<TSource> source, Func<TSource, bool> predicate, Action value)
+        => throw new NotSupportedException(NoParameter);
+
+    [Obsolete(NoParameter, true), EditorBrowsable(EditorBrowsableState.Never)]
+    public static void If<TSource>(this Task<TSource> source, Func<TSource, bool> predicate, Action thenValue, Action elseValue)
+        => throw new NotSupportedException(NoParameter);
+
+    [Obsolete(NoParameter, true), EditorBrowsable(EditorBrowsableState.Never)]
+    public static void If<TSource, TResult>(this Task<TSource> source, Func<TSource, bool> predicate, Func<TResult> value)
+        => throw new NotSupportedException(NoParameter);
+
+    [Obsolete(NoParameter, true), EditorBrowsable(EditorBrowsableState.Never)]
+    public static void If<TSource, TResult>(this Task<TSource> source, Func<TSource, bool> predicate, Func<TResult> thenValue, Func<TResult> elseValue)
+        => throw new NotSupportedException(NoParameter);
 }
 
 /// <summary>
