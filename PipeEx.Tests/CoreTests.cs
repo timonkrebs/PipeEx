@@ -1,7 +1,9 @@
+using System.Reflection;
 using PipeEx;
 
 namespace Consumer.Tests;
 
+// Only PipeEx is imported here.
 public class CoreTests
 {
     [Fact]
@@ -21,16 +23,44 @@ public class CoreTests
     }
 
     [Fact]
+    public async Task I_OnATask_PassesItOnToAFunctionMadeForIt()
+    {
+        Assert.Equal(1, await Task.FromResult(1).I(task => task.WaitAsync(TimeSpan.FromSeconds(10))));
+        Assert.Equal(2, await Task.FromResult(1).I(async task => await task + 1));
+        Assert.Equal(1, await new ValueTask<int>(1).I(task => task.AsTask()));
+        await Task.CompletedTask.I(task => task.WaitAsync(TimeSpan.FromSeconds(10)));
+    }
+
+    // These functions fit the result of the task, so they are not meant for the task itself. The calls are compile errors,
+    // except in code that is itself obsolete.
+    [Fact]
+    [Obsolete("Only to call the overloads that reject a function.")]
+    public void I_OnATask_RejectsAFunctionMadeForItsResult()
+    {
+        Action[] calls =
+        [
+            () => Task.FromResult(1).I(value => value + 1),
+            () => Task.FromResult(1).I(_ => Task.CompletedTask),
+            () => new ValueTask<int>(1).I(value => value + 1),
+            () => new ValueTask<int>(1).I(_ => Task.CompletedTask),
+        ];
+        Assert.All(calls, call => Assert.Throws<NotSupportedException>(call));
+        var attributes = typeof(Core).GetMethods().Select(method => method.GetCustomAttribute<ObsoleteAttribute>()).OfType<ObsoleteAttribute>();
+        Assert.All(attributes, attribute => Assert.True(attribute.IsError));
+    }
+
+    [Fact]
     public void I_TakesTuplesWithTwoToThirteenElements()
     {
-        AssertArities(typeof(TupleDestructuring));
-        AssertArities(typeof(PipeEx.StructuredConcurrency.StructuredConcurrency));
+        AssertSizes(typeof(TupleDestructuring));
+        AssertSizes(typeof(PipeEx.StructuredConcurrency.StructuredConcurrency));
 
         // The generator writes the same overloads for every number of elements.
-        static void AssertArities(Type extensions)
+        static void AssertSizes(Type extensions)
         {
-            var overloads = extensions.GetMethods().Where(method => method.Name == "I").ToLookup(method => method.GetGenericArguments().Length - 1);
-            Assert.All(Enumerable.Range(2, 12), elements => Assert.Equal(overloads[2].Count(), overloads[elements].Count()));
+            var overloads = extensions.GetMethods().Where(method => $"{method}".Contains("ValueTuple"))
+                .ToLookup(method => method.GetGenericArguments().Length - 1);
+            Assert.All(Enumerable.Range(2, 12), size => Assert.Equal(overloads[2].Count(), overloads[size].Count()));
             Assert.Empty(overloads[14]);
         }
     }

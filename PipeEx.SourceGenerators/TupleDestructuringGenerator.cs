@@ -1,132 +1,101 @@
 using System.Text;
 using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.Text;
 
 namespace PipeEx.SourceGenerators;
 
 /// <summary>
-/// Emits the tuple-arity <c>I</c> overloads that were previously produced by the committed
-/// <c>*.TupleDestructuring.g.cs</c> files and their generating shell scripts. The same generator is
-/// referenced by both the <c>PipeEx</c> and <c>PipeEx.StructuredConcurrency</c> projects; it keys off the
-/// compilation's assembly name so each assembly receives only the overloads that belong to it:
-/// <list type="bullet">
-/// <item><c>PipeEx</c> gets the synchronous tuple-destructuring <c>I</c> overloads.</item>
-/// <item><c>PipeEx.StructuredConcurrency</c> gets the eleven StructuredTask <c>I</c> overloads per arity
-/// (eight token-free and three cancellation-aware). They are part of its <c>StructuredConcurrency</c>
-/// class, because C# only ranks overloads of the same class against each other.</item>
-/// </list>
-/// Tuples carry 2..13 elements, matching the original scripts (<c>seq 1 12</c>, arity = item + 1).
+/// Writes the <c>I</c> overloads that take a tuple with 2 to 13 elements apart. <c>PipeEx</c> gets the ones that call a function
+/// right away, and <c>PipeEx.StructuredConcurrency</c> the ones that start or continue a pipe.
 /// </summary>
 [Generator(LanguageNames.CSharp)]
 public sealed class TupleDestructuringGenerator : IIncrementalGenerator
 {
-    private const int MinArity = 2;
-    private const int MaxArity = 13;
-
+    /// <inheritdoc/>
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
         var assemblyName = context.CompilationProvider.Select(static (compilation, _) => compilation.AssemblyName);
-
-        context.RegisterSourceOutput(assemblyName, static (spc, name) =>
+        context.RegisterSourceOutput(assemblyName, static (output, name) =>
         {
-            switch (name)
-            {
-                case "PipeEx":
-                    spc.AddSource("TupleDestructuring.g.cs", SourceText.From(BuildPipeEx(), Encoding.UTF8));
-                    break;
-                case "PipeEx.StructuredConcurrency":
-                    spc.AddSource("StructuredConcurrency.TupleDestructuring.g.cs", SourceText.From(BuildStructuredConcurrency(), Encoding.UTF8));
-                    break;
-            }
+            if (name == "PipeEx")
+                output.AddSource("TupleDestructuring.g.cs", ForPipeEx());
+            else if (name == "PipeEx.StructuredConcurrency")
+                output.AddSource("StructuredConcurrency.TupleDestructuring.g.cs", ForStructuredConcurrency());
         });
     }
 
-    private static string BuildPipeEx()
+    private static string ForPipeEx()
     {
-        var sb = new StringBuilder();
-        sb.AppendLine("namespace PipeEx;");
-        sb.AppendLine();
-        sb.AppendLine("public static class TupleDestructuring");
-        sb.AppendLine("{");
+        var code = new StringBuilder("""
+            namespace PipeEx;
 
-        for (var arity = MinArity; arity <= MaxArity; arity++)
+            /// <summary>Passes the elements of a tuple on to a function as separate arguments.</summary>
+            public static class TupleDestructuring
+            {
+
+            """);
+        foreach (var count in Enumerable.Range(2, 12))
         {
-            var ty = TypeParams(arity);
-            var tv = Items(arity, "source");
+            var types = List("TSource", count);
+            code.Append($$"""
+                    /// <summary>Applies <paramref name="transform"/> to the elements of <paramref name="source"/> and returns its result.</summary>
+                    public static TResult I<{{types}}, TResult>(this ({{types}}) source, Func<{{types}}, TResult> transform)
+                        => transform({{List("source.Item", count)}});
 
-            sb.AppendLine();
-            sb.AppendLine("    /// <summary>Destructures the source tuple and applies <paramref name=\"transform\"/> to its elements.</summary>");
-            sb.AppendLine($"    public static TResult I<{ty}, TResult>(this ({ty}) source, Func<{ty}, TResult> transform)");
-            sb.AppendLine("    {");
-            sb.AppendLine($"        return transform({tv});");
-            sb.AppendLine("    }");
+
+                """);
         }
-
-        sb.AppendLine("}");
-        return sb.ToString();
+        return code.Append("}\n").ToString();
     }
 
-    private static string BuildStructuredConcurrency()
+    private static string ForStructuredConcurrency()
     {
-        var sb = new StringBuilder();
-        sb.AppendLine("namespace PipeEx.StructuredConcurrency;");
-        sb.AppendLine();
-        sb.AppendLine("public static partial class StructuredConcurrency");
-        sb.AppendLine("{");
+        var code = new StringBuilder("""
+            namespace PipeEx.StructuredConcurrency;
 
-        for (var arity = MinArity; arity <= MaxArity; arity++)
-        {
-            var ty = TypeParams(arity);
-            var items = Items(arity, "t");
-
-            // # stands for the value: the tuple, or its elements as the parameters of func.
-            foreach (var source in new[] { "#", "Task<#>", "StructuredTask<#>" })
+            public static partial class StructuredConcurrency
             {
-                // For a plain tuple, the PipeEx package has this one.
+
+            """);
+        foreach (var count in Enumerable.Range(2, 12))
+        {
+            // # stands for the value: the tuple, or its elements as the parameters of func.
+            var (types, items) = (List("TSource", count), List("t.Item", count));
+            foreach (var source in new[] { "#", "Task<#>", "ValueTask<#>", "StructuredTask<#>" })
+            {
+                // A task becomes a pipe first. After that, only the tuple has to be taken apart. The I for a single value does the rest.
+                var pipe = source switch { "Task<#>" => $"new StructuredTask<({types})>(source)", "ValueTask<#>" => "source.AsTask()", _ => null };
+                // One level below the I for a single value: a method that takes the tuple as well as its elements gets the tuple.
+                var level = source == "#" ? -1 : 0;
+                // For a plain tuple, the PipeEx package has these two.
                 if (source != "#")
-                    AppendOverload("Func<#, TResult>", $"t => func({items})");
-                AppendOverload("Func<#, Task<TResult>>", $"t => func({items})");
-                AppendOverload("Func<#, StructuredTask<TResult>>", $"t => func({items})");
-
-                // The negative priority lets an overload without the token win whenever both fit (see the token
-                // I overloads in StructuredConcurrency.cs).
-                AppendOverload("Func<#, CancellationToken, Task<TResult>>", $"(t, ct) => func({items}, ct)", priority: -1);
-
-                // Only takes the tuple apart. The I for a single value with the same kind of source does the rest,
-                // so its description applies here, too.
-                void AppendOverload(string func, string stage, int priority = 0)
                 {
-                    var single = $"I<TSource, TResult>({source}, {func})".Replace("#", "TSource").Replace('<', '{').Replace('>', '}');
-                    sb.AppendLine();
-                    sb.AppendLine($"    /// <inheritdoc cref=\"{single}\"/>");
-                    sb.AppendLine("    /// <remarks><paramref name=\"func\"/> gets the elements of the tuple as separate arguments.</remarks>");
-                    if (priority != 0)
-                        sb.AppendLine($"    [System.Runtime.CompilerServices.OverloadResolutionPriority({priority})]");
-                    sb.AppendLine($"    public static StructuredTask<TResult> I<{ty}, TResult>(this {source.Replace("#", $"({ty})")} source, {func.Replace("#", ty)} func)");
-                    sb.AppendLine($"        => I(source, {stage});");
+                    Add("Func<#, TResult>", $"t => func({items})", level);
+                    Add("Func<#, ValueTask<TResult>>", $"t => func({items})", level + 1);
+                }
+                Add("Func<#, Task<TResult>>", $"t => func({items})", level);
+                Add("Func<#, StructuredTask<TResult>>", $"t => func({items})", level);
+                Add("Func<#, CancellationToken, Task<TResult>>", $"(t, ct) => func({items}, ct)", level - 2);
+
+                // The remarks come first, because an IDE only shows the first ones, and the inherited ones can be about a task.
+                void Add(string func, string stage, int priority)
+                {
+                    var single = $"{source}, {func}".Replace("#", "TSource").Replace('<', '{').Replace('>', '}');
+                    code.Append($$"""
+                            /// <remarks><paramref name="func"/> gets the elements of the tuple as separate arguments.</remarks>
+                            /// <inheritdoc cref="I{TSource, TResult}({{single}})"/>
+                            [System.Runtime.CompilerServices.OverloadResolutionPriority({{priority}})]
+                            public static StructuredTask<TResult> I<{{types}}, TResult>(
+                                this {{source.Replace("#", $"({types})")}} source, {{func.Replace("#", types)}} func)
+                                => {{(pipe is null ? $"I(source, {stage})" : $"I({pipe}, func)")}};
+
+
+                        """);
                 }
             }
         }
-
-        sb.AppendLine("}");
-        return sb.ToString();
+        return code.Append("}\n").ToString();
     }
 
-    // "TSource1, TSource2, ..., TSource{arity}"
-    private static string TypeParams(int arity)
-    {
-        var sb = new StringBuilder("TSource1");
-        for (var i = 2; i <= arity; i++)
-            sb.Append($", TSource{i}");
-        return sb.ToString();
-    }
-
-    // "{prefix}.Item1, {prefix}.Item2, ..., {prefix}.Item{arity}"
-    private static string Items(int arity, string prefix)
-    {
-        var sb = new StringBuilder($"{prefix}.Item1");
-        for (var i = 2; i <= arity; i++)
-            sb.Append($", {prefix}.Item{i}");
-        return sb.ToString();
-    }
+    // "TSource1, TSource2, ..."
+    private static string List(string name, int count) => string.Join(", ", Enumerable.Range(1, count).Select(i => $"{name}{i}"));
 }

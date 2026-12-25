@@ -40,167 +40,170 @@ public abstract class StructuredConcurrencyTestBase
     }
 
     protected static Task AssertAllEnd(IEnumerable<Case<StructuredTask<int>>> pipes, TaskStatus expected) =>
-        AssertAllEnd([.. pipes.Select(pipe => pipe.Select(Task (pipe) => (Task<int>)pipe))], expected);
+        AssertAllEnd([.. pipes.Select(pipe => pipe.Select(Task (pipe) => pipe.AsTask()))], expected);
 
     protected static Task AssertAllEnd(Task[] pipes, TaskStatus expected) =>
         AssertAllEnd([.. pipes.Select(pipe => new Case<Task>(pipe, ""))], expected);
 
-    protected static bool IsDisposed(StructuredTask pipe)
-    {
-        try
-        {
-            _ = pipe.CancellationTokenSource.Token;
-            return false;
-        }
-        catch (ObjectDisposedException)
-        {
-            return true;
-        }
-    }
-
-    // Adds a stage that calls job with the result of pipe. If its function takes the token of the pipe, job gets it too.
+    // Adds a stage that calls job with the result of pipe. If its function takes the token of the pipe, or returns a pipe itself,
+    // job gets the token. Otherwise, the row contains "default".
     protected delegate StructuredTask<int> Stage(StructuredTask<int> pipe, Func<int, CancellationToken, Task<int>> job);
 
     // Adds each of the stages to a pipe of its own.
-    protected static Case<StructuredTask<int>>[] Add(IEnumerable<Case<Stage>> stages, Func<StructuredTask<int>> pipe, Func<int, CancellationToken, Task<int>>? job = null) =>
+    protected static Case<StructuredTask<int>>[] Add(
+        IEnumerable<Case<Stage>> stages, Func<StructuredTask<int>> pipe, Func<int, CancellationToken, Task<int>>? job = null) =>
         [.. stages.Select(stage => stage.Select(add => add(pipe(), job ?? ((v, _) => Task.FromResult(v)))))];
 
-    // Every overload of I and Let whose function has to wait for something.
-    protected static readonly Case<Stage>[] StagesOnAPipe =
+    // Every overload of I and Let that waits for the pipe or task before it, and for what its function returns. The functions on a
+    // task ignore its result: these are the difficult ones, because they fit the task itself as well.
+    protected static readonly Case<Stage>[] Stages =
     [
         new((pipe, job) => pipe.I(v => job(v, default))),
+        new((pipe, job) => pipe.I(v => new ValueTask<int>(job(v, default)))),
+        new((pipe, job) => pipe.I(v => v.I(job))),
         new((pipe, job) => pipe.I((v, ct) => job(v, ct))),
-        new((pipe, job) => pipe.I(v => Pipe(job(v, default)))),
-        new((pipe, job) => pipe.I(v => (v, 0)).I((v, _) => job(v, default))),
-        new((pipe, job) => pipe.I(v => (v, 0)).I((v, _, ct) => job(v, ct))),
-        new((pipe, job) => pipe.I(v => (v, 0)).I((v, _) => Pipe(job(v, default)))),
         new((pipe, job) => pipe.Let(v => job(v, default)).I((_, value) => value)),
+        new((pipe, job) => pipe.Let(v => v.I(job)).I((_, value) => value)),
         new((pipe, job) => pipe.Let((v, ct) => job(v, ct)).I((_, value) => value)),
-        new((pipe, job) => pipe.Let(v => Pipe(job(v, default))).I((_, value) => value)),
-        // On a pipe that already has a Let value.
+        new((pipe, job) => pipe.I(_ => job(1, default))),
+        new((pipe, job) => pipe.I((_, ct) => job(1, ct))),
+        new((pipe, job) => pipe.Let(_ => job(1, default)).I((_, value) => value)),
+        new((pipe, job) => pipe.Let((_, ct) => job(1, ct)).I((_, value) => value)),
+        new((pipe, job) => pipe.I(v => (v, 0)).I((v, _) => job(v, default))),
+        new((pipe, job) => pipe.I(v => (v, 0)).I((v, _) => new ValueTask<int>(job(v, default)))),
+        new((pipe, job) => pipe.I(v => (v, 0)).I((v, _) => v.I(job))),
+        new((pipe, job) => pipe.I(v => (v, 0)).I((v, _, ct) => job(v, ct))),
+        // On a pipe with Let values.
+        new((pipe, job) => pipe.Let(() => Job()).I(_ => job(1, default))),
         new((pipe, job) => pipe.Let(() => Job()).I((v, _) => job(v, default))),
+        new((pipe, job) => pipe.Let(() => Job()).I((v, _) => new ValueTask<int>(job(v, default)))),
+        new((pipe, job) => pipe.Let(() => Job()).I((v, _) => v.I(job))),
         new((pipe, job) => pipe.Let(() => Job()).I((v, _, ct) => job(v, ct))),
-        new((pipe, job) => pipe.Let(() => Job()).I((v, _) => Pipe(job(v, default)))),
         new((pipe, job) => pipe.Let(() => Job()).Let(v => job(v, default)).I((_, _, value) => value)),
+        new((pipe, job) => pipe.Let(() => Job()).Let(v => v.I(job)).I((_, _, value) => value)),
         new((pipe, job) => pipe.Let(() => Job()).Let((v, ct) => job(v, ct)).I((_, _, value) => value)),
-        new((pipe, job) => pipe.Let(() => Job()).Let(v => Pipe(job(v, default))).I((_, _, value) => value)),
+        new((pipe, job) => pipe.Let(() => Job()).Let(() => Job()).I(_ => job(1, default))),
         new((pipe, job) => pipe.Let(() => Job()).Let(() => Job()).I((v, _, _) => job(v, default))),
+        new((pipe, job) => pipe.Let(() => Job()).Let(() => Job()).I((v, _, _) => new ValueTask<int>(job(v, default)))),
+        new((pipe, job) => pipe.Let(() => Job()).Let(() => Job()).I((v, _, _) => v.I(job))),
         new((pipe, job) => pipe.Let(() => Job()).Let(() => Job()).I((v, _, _, ct) => job(v, ct))),
-        new((pipe, job) => pipe.Let(() => Job()).Let(() => Job()).I((v, _, _) => Pipe(job(v, default)))),
+        // With explicit type arguments, a pipe fits a function that returns a Task as well.
+        new((pipe, job) => pipe.I<int>(v => v.I(job))),
+        new((pipe, job) => pipe.Let<int, int>(v => v.I(job)).I((_, value) => value)),
+        new((pipe, job) => pipe.Let(() => Job()).Let<int, int, int>(v => v.I(job)).I((_, _, value) => value)),
+        new((pipe, job) => pipe.AsTask().I<int, int>(_ => 1.I(job))),
+        // The pipe itself is the result, because the function is asynchronous, or its type does not name the pipe.
+        new((pipe, job) => pipe.I(async v => await Task.FromResult(v.I(job))).I(inner => Ended(inner))),
+        new((pipe, job) => pipe.I(async (v, _) => await Task.FromResult(v.I(job))).I(inner => Ended(inner))),
+        new((pipe, job) => Then(pipe, v => v.I(job)).I(inner => Ended(inner))),
+        // On a task.
+        new((pipe, job) => 1.Let(() => pipe.AsTask()).I((_, v) => job(v, default))),
+        new((pipe, job) => 1.Let(() => Job()).Let(() => pipe.AsTask()).I((_, _, v) => job(v, default))),
+        new((pipe, job) => pipe.AsTask().I(v => job(v, default))),
+        new((pipe, job) => pipe.AsTask().I(_ => job(1, default))),
+        new((pipe, job) => pipe.AsTask().I(_ => new ValueTask<int>(job(1, default)))),
+        new((pipe, job) => pipe.AsTask().I(_ => 1.I(job))),
+        new((pipe, job) => pipe.AsTask().I((_, ct) => job(1, ct))),
+        new((pipe, job) => pipe.AsTask().Let(_ => job(1, default)).I((_, value) => value)),
+        new((pipe, job) => pipe.AsTask().Let(_ => 1.I(job)).I((_, value) => value)),
+        new((pipe, job) => pipe.AsTask().Let((_, ct) => job(1, ct)).I((_, value) => value)),
+        new((pipe, job) => pipe.I(v => (v, 0)).AsTask().I((v, _) => job(v, default))),
+        new((pipe, job) => pipe.I(v => (v, 0)).AsTask().I((v, _) => new ValueTask<int>(job(v, default)))),
+        new((pipe, job) => pipe.I(v => (v, 0)).AsTask().I((v, _) => v.I(job))),
+        new((pipe, job) => pipe.I(v => (v, 0)).AsTask().I((v, _, ct) => job(v, ct))),
+        // On a ValueTask<T>.
+        new((pipe, job) => ValueTask(pipe).I(v => job(v, default))),
+        new((pipe, job) => ValueTask(pipe).I(_ => job(1, default))),
+        new((pipe, job) => ValueTask(pipe).I(_ => new ValueTask<int>(job(1, default)))),
+        new((pipe, job) => ValueTask(pipe).I(_ => 1.I(job))),
+        new((pipe, job) => ValueTask(pipe).I((_, ct) => job(1, ct))),
+        new((pipe, job) => ValueTask(pipe).Let(_ => job(1, default)).I((_, value) => value)),
+        new((pipe, job) => ValueTask(pipe).Let(_ => 1.I(job)).I((_, value) => value)),
+        new((pipe, job) => ValueTask(pipe).Let((_, ct) => job(1, ct)).I((_, value) => value)),
+        new((pipe, job) => ValueTask(pipe.I(v => (v, 0))).I((v, _) => job(v, default))),
+        new((pipe, job) => ValueTask(pipe.I(v => (v, 0))).I((v, _) => new ValueTask<int>(job(v, default)))),
+        new((pipe, job) => ValueTask(pipe.I(v => (v, 0))).I((v, _) => v.I(job))),
+        new((pipe, job) => ValueTask(pipe.I(v => (v, 0))).I((v, _, ct) => job(v, ct))),
+        // On a task without a result.
+        new((pipe, job) => ((Task)pipe.AsTask()).I(_ => job(1, default))),
+        new((pipe, job) => ((Task)pipe.AsTask()).I(_ => new ValueTask<int>(job(1, default)))),
+        new((pipe, job) => ((Task)pipe.AsTask()).I(_ => 1.I(job))),
+        new((pipe, job) => ((Task)pipe.AsTask()).I((_, ct) => job(1, ct))),
+        new((pipe, job) => ((Task)pipe.AsTask()).Let(_ => job(1, default)).I((_, value) => value)),
+        new((pipe, job) => ((Task)pipe.AsTask()).Let(_ => 1.I(job)).I((_, value) => value)),
+        new((pipe, job) => ((Task)pipe.AsTask()).Let((_, ct) => job(1, ct)).I((_, value) => value)),
+        new((pipe, job) => new ValueTask(pipe.AsTask()).I(_ => job(1, default))),
+        new((pipe, job) => new ValueTask(pipe.AsTask()).I(_ => new ValueTask<int>(job(1, default)))),
+        new((pipe, job) => new ValueTask(pipe.AsTask()).I(_ => 1.I(job))),
+        new((pipe, job) => new ValueTask(pipe.AsTask()).I((_, ct) => job(1, ct))),
+        new((pipe, job) => new ValueTask(pipe.AsTask()).Let(_ => job(1, default)).I((_, value) => value)),
+        new((pipe, job) => new ValueTask(pipe.AsTask()).Let(_ => 1.I(job)).I((_, value) => value)),
+        new((pipe, job) => new ValueTask(pipe.AsTask()).Let((_, ct) => job(1, ct)).I((_, value) => value)),
+        new((pipe, job) => ((Task)pipe.AsTask()).I(_ => 1.I(job).Let(() => Job()))),
+        new((pipe, job) => ((Task)pipe.AsTask()).I(_ => 1.I(job).Let(() => Job()).Let(() => Job()))),
+        new((pipe, job) => new ValueTask(pipe.AsTask()).I(_ => 1.I(job).Let(() => Job()))),
+        new((pipe, job) => new ValueTask(pipe.AsTask()).I(_ => 1.I(job).Let(() => Job()).Let(() => Job()))),
     ];
-
-    protected static readonly Case<Stage>[] StagesOnATask =
-    [
-        new((pipe, job) => 1.Let(() => AsTask(pipe)).I((_, v) => job(v, default))),
-        new((pipe, job) => 1.Let(() => Job()).Let(() => AsTask(pipe)).I((_, _, v) => job(v, default))),
-        new((pipe, job) => AsTask(pipe).I((int v) => job(v, default))),
-        new((pipe, job) => AsTask(pipe).I((int v, CancellationToken ct) => job(v, ct))),
-        new((pipe, job) => AsTask(pipe).I((int v) => Pipe(job(v, default)))),
-        new((pipe, job) => AsTask(pipe.I(v => (v, 0))).I((v, _) => job(v, default))),
-        new((pipe, job) => AsTask(pipe.I(v => (v, 0))).I((v, _, ct) => job(v, ct))),
-        new((pipe, job) => AsTask(pipe.I(v => (v, 0))).I((v, _) => Pipe(job(v, default)))),
-        new((pipe, job) => AsTask(pipe).Let(v => job(v, default)).I((_, value) => value)),
-        new((pipe, job) => AsTask(pipe).Let((v, ct) => job(v, ct)).I((_, value) => value)),
-        new((pipe, job) => AsTask(pipe).Let(v => Pipe(job(v, default))).I((_, value) => value)),
-        // A task without a result has nothing to pass on.
-        new((pipe, job) => ((Task)AsTask(pipe)).I(_ => job(1, default))),
-        new((pipe, job) => ((Task)AsTask(pipe)).I((_, ct) => job(1, ct))),
-        new((pipe, job) => ((Task)AsTask(pipe)).I(_ => Pipe(job(1, default)))),
-        new((pipe, job) => ((Task)AsTask(pipe)).Let(_ => job(1, default)).I((_, value) => value)),
-        new((pipe, job) => ((Task)AsTask(pipe)).Let((_, ct) => job(1, ct)).I((_, value) => value)),
-        new((pipe, job) => ((Task)AsTask(pipe)).Let(_ => Pipe(job(1, default))).I((_, value) => value)),
-        new((pipe, job) => new ValueTask(AsTask(pipe)).I(_ => job(1, default))),
-        new((pipe, job) => new ValueTask(AsTask(pipe)).I((_, ct) => job(1, ct))),
-        new((pipe, job) => new ValueTask(AsTask(pipe)).I(_ => Pipe(job(1, default)))),
-        new((pipe, job) => new ValueTask(AsTask(pipe)).Let(_ => job(1, default)).I((_, value) => value)),
-    ];
-
-    protected static readonly Case<Stage>[] Stages = [.. StagesOnAPipe, .. StagesOnATask];
 
     // The same for functions that are not asynchronous.
     protected static readonly Case<Stage>[] SynchronousStages =
     [
         new((pipe, job) => pipe.I(v => Result(job(v, default)))),
+        new((pipe, job) => pipe.I(_ => Result(job(1, default)))),
         new((pipe, job) => pipe.I(v => (v, 0)).I((v, _) => Result(job(v, default)))),
+        new((pipe, job) => pipe.Let(() => Job()).I(_ => Result(job(1, default)))),
         new((pipe, job) => pipe.Let(() => Job()).I((v, _) => Result(job(v, default)))),
         new((pipe, job) => pipe.Let(() => Job()).Let(() => Job()).I((v, _, _) => Result(job(v, default)))),
-        new((pipe, job) => AsTask(pipe).I((int v) => Result(job(v, default)))),
-        new((pipe, job) => AsTask(pipe.I(v => (v, 0))).I((v, _) => Result(job(v, default)))),
-        new((pipe, job) => ((Task)AsTask(pipe)).I(_ => Result(job(1, default)))),
-        new((pipe, job) => new ValueTask(AsTask(pipe)).I(_ => Result(job(1, default)))),
+        new((pipe, job) => pipe.AsTask().I(_ => Result(job(1, default)))),
+        new((pipe, job) => pipe.I(v => (v, 0)).AsTask().I((v, _) => Result(job(v, default)))),
+        new((pipe, job) => ValueTask(pipe).I(_ => Result(job(1, default)))),
+        new((pipe, job) => ValueTask(pipe.I(v => (v, 0))).I((v, _) => Result(job(v, default)))),
+        new((pipe, job) => ((Task)pipe.AsTask()).I(_ => Result(job(1, default)))),
+        new((pipe, job) => new ValueTask(pipe.AsTask()).I(_ => Result(job(1, default)))),
     ];
 
     // These call their function right away: they start with a value, or their function does not take the result.
     protected static readonly Case<Stage>[] StagesThatDoNotWait =
     [
         new((_, job) => 1.I(v => job(v, default))),
+        new((_, job) => 1.I(v => v.I(job))),
+        new((_, job) => 1.I<int, int>(v => v.I(job))),
         new((_, job) => 1.I((v, ct) => job(v, ct))),
-        new((_, job) => 1.I(v => Pipe(job(v, default)))),
+        new((_, job) => 1.I(async v => await Task.FromResult(v.I(job))).I(inner => Ended(inner))),
         new((_, job) => (1, 0).I((v, _) => job(v, default))),
+        new((_, job) => (1, 0).I((v, _) => v.I(job))),
         new((_, job) => (1, 0).I((v, _, ct) => job(v, ct))),
-        new((_, job) => (1, 0).I((v, _) => Pipe(job(v, default)))),
-        new((_, job) => 1.Let(v => job(v, default)).I((_, value) => value)),
-        new((_, job) => 1.Let((v, ct) => job(v, ct)).I((_, value) => value)),
-        new((_, job) => 1.Let(v => Pipe(job(v, default))).I((_, value) => value)),
         new((_, job) => 1.Let(() => job(1, default)).I((_, value) => value)),
+        new((_, job) => 1.Let(() => 1.I(job)).I((_, value) => value)),
+        new((_, job) => 1.Let(v => job(v, default)).I((_, value) => value)),
+        new((_, job) => 1.Let(v => v.I(job)).I((_, value) => value)),
+        new((_, job) => 1.Let((v, ct) => job(v, ct)).I((_, value) => value)),
         new((pipe, job) => pipe.Let(() => job(1, default)).I((_, value) => value)),
+        new((pipe, job) => pipe.Let(() => 1.I(job)).I((_, value) => value)),
         new((pipe, job) => pipe.Let(() => Job()).Let(() => job(1, default)).I((_, _, value) => value)),
-        new((pipe, job) => AsTask(pipe).Let(() => job(1, default)).I((_, value) => value)),
-        new((pipe, job) => ((Task)AsTask(pipe)).Let(() => job(1, default)).I((_, value) => value)),
-        new((pipe, job) => new ValueTask(AsTask(pipe)).Let(() => job(1, default)).I((_, value) => value)),
+        new((pipe, job) => pipe.Let(() => Job()).Let(() => 1.I(job)).I((_, _, value) => value)),
+        new((pipe, job) => pipe.AsTask().Let(() => job(1, default)).I((_, value) => value)),
+        new((pipe, job) => pipe.AsTask().Let(() => 1.I(job)).I((_, value) => value)),
+        new((pipe, job) => ValueTask(pipe).Let(() => job(1, default)).I((_, value) => value)),
+        new((pipe, job) => ValueTask(pipe).Let(() => 1.I(job)).I((_, value) => value)),
+        new((pipe, job) => ((Task)pipe.AsTask()).Let(() => job(1, default)).I((_, value) => value)),
+        new((pipe, job) => ((Task)pipe.AsTask()).Let(() => 1.I(job)).I((_, value) => value)),
+        new((pipe, job) => new ValueTask(pipe.AsTask()).Let(() => job(1, default)).I((_, value) => value)),
+        new((pipe, job) => new ValueTask(pipe.AsTask()).Let(() => 1.I(job)).I((_, value) => value)),
     ];
 
-    private static Task<T> AsTask<T>(StructuredTask<T> pipe) => pipe;
+    // The stages that belong to the pipe they get. On a task, a new pipe starts.
+    protected static Case<Stage>[] OnThePipe(IEnumerable<Case<Stage>> stages) =>
+        [.. stages.Where(stage => stage.Code.Contains("=> pipe.") && !stage.Code.Contains("AsTask"))];
+
+    private static ValueTask<T> ValueTask<T>(StructuredTask<T> pipe) => new(pipe);
     private static int Result(Task<int> job) => job.GetAwaiter().GetResult();
+    private static StructuredTask<TResult> Then<T, TResult>(StructuredTask<T> pipe, Func<T, TResult> func) => pipe.I(func);
 
-    // Every kind of Let. No stage takes the value.
-    protected static Case<StructuredTask<int>>[] Lets(Func<Task<int>> job) =>
-    [
-        new(1.Let(() => job())),
-        new(1.Let(_ => job())),
-        new(1.Let((_, ct) => job())),
-        new(1.Let(_ => Pipe(job()))),
-        new(1.Let(_ => 2.Let(() => job()))),
-        new(Job().Let(() => job())),
-        new(Job().Let(_ => job())),
-        new(Job().Let((_, ct) => job())),
-        new(Job().Let(_ => Pipe(job()))),
-        new(Pipe(Job()).Let(() => job())),
-        new(Pipe(Job()).Let(_ => job())),
-        new(Pipe(Job()).Let((_, ct) => job())),
-        new(Pipe(Job()).Let(_ => Pipe(job()))),
-        new(1.Let(() => Job()).Let(() => job())),
-        new(1.Let(() => Job()).Let(_ => job())),
-        new(1.Let(() => Job()).Let((_, ct) => job())),
-        new(1.Let(() => Job()).Let(_ => Pipe(job()))),
-    ];
-
-    // Every kind of stage that has the pipe of its function as its result, because its overload is not made for
-    // pipes: a generic method like Then hides the type of the function. All of them can be used several times.
-    // Then they continue the same source, except the ones that start with a task.
-    protected static Case<Func<Func<StructuredTask<int>>, StructuredTask<StructuredTask<int>>>>[] StagesWithAPipeAsResult()
+    // The result of a pipe that the stage before this one has returned, and so had to wait for.
+    private static int Ended(Task<int> pipe)
     {
-        static StructuredTask<TResult> ThenAfterTask<T, TResult>(Task<T> task, Func<T, TResult> func) => task.I(func);
-        static StructuredTask<TResult> ThenAfterPlainTask<TResult>(Task task, Func<Task, TResult> func) => task.I(func);
-        static StructuredTask<TResult> ThenAfterValueTask<TResult>(ValueTask task, Func<ValueTask, TResult> func) => task.I(func);
-        static StructuredTask<TResult> Then<T, TResult>(StructuredTask<T> pipe, Func<T, TResult> func) => pipe.I(func);
-        static StructuredTask<TResult> ThenPair<T1, T2, TResult>(StructuredTask<(T1, T2)> pipe, Func<T1, T2, TResult> func) => pipe.I(func);
-        static StructuredTask<TResult> ThenWithValue<T, TValue, TResult>(StructuredDeferredTask<T, TValue> chain, Func<T, TValue, TResult> func) => chain.I(func);
-        static StructuredTask<TResult> ThenWithValues<T, TValue1, TValue2, TResult>(StructuredDeferredTask<T, TValue1, TValue2> chain, Func<T, TValue1, TValue2, TResult> func) => chain.I(func);
-
-        var pipe = Pipe(Job());
-        var pair = Pipe(Task.FromResult((1, 2)));
-        var chain = 1.Let(() => Job());
-        var longChain = 1.Let(() => Job()).Let(() => Job());
-        return
-        [
-            new(create => ThenAfterTask(Job(), _ => create())),
-            new(create => ThenAfterPlainTask(Job(), _ => create())),
-            new(create => ThenAfterValueTask(default, _ => create())),
-            new(create => Then(pipe, _ => create())),
-            new(create => ThenPair(pair, (_, _) => create())),
-            new(create => ThenWithValue(chain, (_, _) => create())),
-            new(create => ThenWithValues(longChain, (_, _, _) => create())),
-        ];
+        Assert.True(pipe.IsCompleted);
+        return Result(pipe);
     }
 }

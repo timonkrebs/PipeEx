@@ -36,32 +36,11 @@ public class StructuredConcurrencyMemoryTests : StructuredConcurrencyTestBase
     }
 
     [Fact]
-    public async Task DisposedPipe_WithAReturnedPipeThatHasATokenFromOutside()
+    public async Task PipeWithATokenFromOutside_LeavesNothingBehindAtItsSource()
     {
         using var outside = new CancellationTokenSource();
-        await AssertLeavesNothingBehind(async () =>
-        {
-            using var pipe = Job().I((int _) => new StructuredTask<int>(Job(), outside.Token));
-            await pipe;
-        });
-    }
-
-    [Fact]
-    public async Task SharedPipe_WhenOthersContinueIt()
-    {
-        var shared = Pipe(Job());
-        await AssertLeavesNothingBehind(async () =>
-        {
-            using var outside = new CancellationTokenSource();
-            await shared.I(_ => new StructuredTask<int>(Job(), outside.Token));
-        });
-    }
-
-    [Fact]
-    public async Task LongPipe_WithManyReturnedPipes()
-    {
-        var pipe = Pipe(Job());
-        await AssertLeavesNothingBehind(async () => await (pipe = pipe.I(_ => Pipe(Job()))));
+        StructuredTask<int> NewPipe() => new(Job(), outside.Token);
+        await AssertLeavesNothingBehind(async () => await NewPipe().Let(_ => NewPipe()).I((a, b) => NewPipe()).Let(() => Job()));
     }
 
     [Fact]
@@ -72,7 +51,7 @@ public class StructuredConcurrencyMemoryTests : StructuredConcurrencyTestBase
         {
             // The value ends after it has been added. Much less would stay behind of one that has already ended by then.
             var value = new TaskCompletionSource<byte[]>();
-            pipe = pipe.Let(_ => value.Task).I((v, _) => v);
+            pipe = pipe.Let(_ => value.Task).I(v => Pipe(Job()));
             value.SetResult(new byte[100]);
             await pipe;
         });
