@@ -31,6 +31,8 @@ PipeEx is a lightweight C# library that enables fluent, pipe-like function chain
 
 ## Installation
 
+`PipeEx.StructuredConcurrency` needs .NET 9 or later, the other packages need .NET 8 or later.
+
 Install PipeEx via NuGet:
 
 ```bash
