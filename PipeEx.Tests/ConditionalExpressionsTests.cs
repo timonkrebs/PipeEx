@@ -1,3 +1,4 @@
+using System.Reflection;
 using PipeEx.ConditionalExpressions;
 
 using static BunsenBurner.ArrangeActAssert;
@@ -23,6 +24,50 @@ public class IfExpressionsValueTests
     Arrange(() => 2)
     .Act(async x => await Task.FromResult(x).If(val => val <= 2, "Woohoo", "Noooo"))
     .Assert(result => Assert.Equal("Woohoo", result));
+}
+
+// These calls are compile errors, except in code that is itself obsolete.
+[Obsolete("Only to call the overloads of If that reject a function.")]
+public class IfExpressionsRejectedFunctionTests
+{
+    private static void Log(int x) { }
+    private static void LogAll() { }
+    private static Task SaveAllAsync() => Task.CompletedTask;
+
+    private static void AssertRejected(string reason, params Action[] calls) =>
+        Assert.All(calls, call => Assert.Contains(reason, Assert.Throws<NotSupportedException>(call).Message));
+
+    [Fact]
+    public void Test_If_FunctionWithoutResult_IsRejected() =>
+        AssertRejected("has no result",
+            () => 1.If(x => x <= 2, Log),
+            () => 1.If(x => x <= 2, x => Log(x)),
+            () => Task.FromResult(1).If(x => x <= 2, Log));
+
+    [Fact]
+    public void Test_IfElse_FunctionsWithoutCommonResult_AreRejected() =>
+        AssertRejected("same type of result",
+            () => 1.If(x => x <= 2, Log, Log),
+            () => 1.If(x => x <= 2, x => int.Abs(x), x => x.ToString()),
+            () => Task.FromResult(1).If(x => x <= 2, Log, Log));
+
+    [Fact]
+    public void Test_If_FunctionWithoutParameter_IsRejected() =>
+        AssertRejected("takes no parameter",
+            () => 1.If(x => x <= 2, LogAll),
+            () => 1.If(x => x <= 2, LogAll, LogAll),
+            () => 1.If(x => x <= 2, SaveAllAsync),
+            () => 1.If(x => x <= 2, () => SaveAllAsync()),
+            () => 1.If(x => x <= 2, SaveAllAsync, SaveAllAsync),
+            () => Task.FromResult(1).If(x => x <= 2, LogAll),
+            () => Task.FromResult(1).If(x => x <= 2, LogAll, LogAll),
+            () => Task.FromResult(1).If(x => x <= 2, SaveAllAsync),
+            () => Task.FromResult(1).If(x => x <= 2, SaveAllAsync, SaveAllAsync));
+
+    [Fact]
+    public void Test_If_RejectedFunctions_AreCompileErrors() =>
+        Assert.All(typeof(IfExpressions).GetMethods().Where(method => method.ReturnType == typeof(void)),
+            method => Assert.True(method.GetCustomAttribute<ObsoleteAttribute>()?.IsError));
 }
 
 public class IfExpressionsAsyncTests
