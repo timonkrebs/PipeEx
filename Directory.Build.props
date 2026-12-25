@@ -5,18 +5,28 @@
     <Nullable>enable</Nullable>
     <!-- The default for .NET 8 is C# 12, which ignores the OverloadResolutionPriority of our overloads. -->
     <LangVersion>latest</LangVersion>
+    <!-- All other projects are packages. -->
+    <IsPackable Condition="'$(MSBuildProjectName)' == 'PipeEx.SourceGenerators' or '$(MSBuildProjectName)' == 'PipeEx.Tests'">false</IsPackable>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(IsPackable)' != 'false'">
     <Authors>Timon Krebs</Authors>
+    <PackageTags>Pipe;Fluent;Functional;Functional-Programming;Method-Chaining</PackageTags>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
-    <IncludeSymbols>true</IncludeSymbols>
-    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
-    <!-- CS1591: not every public member has a documentation comment. The others are the defaults that this replaces. -->
-    <NoWarn>1701;1702;CS1591</NoWarn>
+    <!-- The symbols are part of the dll, so that stack traces show files and lines and debuggers need no symbol server. -->
+    <DebugType>embedded</DebugType>
+    <!-- dotnet pack fails if a change of the public API breaks code that uses the last release. -->
+    <EnablePackageValidation>true</EnablePackageValidation>
+    <PackageValidationBaselineVersion>0.1.1</PackageValidationBaselineVersion>
+    <ApiCompatEnableRuleCannotChangeParameterName>true</ApiCompatEnableRuleCannotChangeParameterName>
+    <!-- For all builds but a release, which gets its version from the tag. The check refuses a version below the last release. -->
+    <Version>999.0.0</Version>
   </PropertyGroup>
 
-  <ItemGroup>
+  <ItemGroup Condition="'$(IsPackable)' != 'false'">
     <None Include="$(MSBuildThisFileDirectory)README.md" Pack="true" PackagePath="\" />
   </ItemGroup>
 

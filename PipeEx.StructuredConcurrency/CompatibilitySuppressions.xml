@@ -1,0 +1,7 @@
+<Suppressions>
+  <!-- These overloads only rejected calls at compile time, so no compiled code uses them. -->
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:PipeEx.StructuredConcurrency.StructuredConcurrency.Let``4(PipeEx.StructuredConcurrency.StructuredDeferredTask{``0,``1,``2},System.Func{``0,PipeEx.StructuredConcurrency.StructuredTask{``3}})</Target><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:PipeEx.StructuredConcurrency.StructuredConcurrency.Let``4(PipeEx.StructuredConcurrency.StructuredDeferredTask{``0,``1,``2},System.Func{``0,System.Threading.CancellationToken,System.Threading.Tasks.Task{``3}})</Target><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:PipeEx.StructuredConcurrency.StructuredConcurrency.Let``4(PipeEx.StructuredConcurrency.StructuredDeferredTask{``0,``1,``2},System.Func{``0,System.Threading.Tasks.Task{``3}})</Target><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:PipeEx.StructuredConcurrency.StructuredConcurrency.Let``4(PipeEx.StructuredConcurrency.StructuredDeferredTask{``0,``1,``2},System.Func{System.Threading.Tasks.Task{``3}})</Target><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+</Suppressions>

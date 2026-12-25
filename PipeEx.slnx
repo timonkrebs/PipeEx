@@ -1,0 +1,8 @@
+<Solution>
+  <Project Path="PipeEx/PipeEx.csproj" />
+  <Project Path="PipeEx.ConditionalExpressions/PipeEx.ConditionalExpressions.csproj" />
+  <Project Path="PipeEx.ResultChaining/PipeEx.ResultChaining.csproj" />
+  <Project Path="PipeEx.SourceGenerators/PipeEx.SourceGenerators.csproj" />
+  <Project Path="PipeEx.StructuredConcurrency/PipeEx.StructuredConcurrency.csproj" />
+  <Project Path="PipeEx.Tests/PipeEx.Tests.csproj" />
+</Solution>

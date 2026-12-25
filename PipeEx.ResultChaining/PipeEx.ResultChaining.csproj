@@ -3,7 +3,7 @@
   <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework>
     <Description>Railway oriented chaining of methods that can succeed or fail, without exceptions for control flow.</Description>
-    <PackageTags>Pipe, Async, Result, Railway, Chaining, Method Chaining, Error Handling, Functional, Functional Programming, Expression, Expressions, Fluent, Flow</PackageTags>
+    <PackageTags>$(PackageTags);Async;Result;Railway-Oriented-Programming;Error-Handling</PackageTags>
   </PropertyGroup>
 
   <ItemGroup>

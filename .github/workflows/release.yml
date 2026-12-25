@@ -1,6 +1,8 @@
-# Publishes all packages to NuGet when a version tag is pushed, for example:
+# Publishes the four packages to NuGet when a version tag is pushed, for example:
 #   git tag v0.1.0
 #   git push origin v0.1.0
+# Afterwards, raise PackageValidationBaselineVersion in Directory.Build.props to this version and delete the
+# CompatibilitySuppressions.xml files, which list the allowed changes of the public API since the release before.
 #
 # There is no stored API key. Instead, nuget.org has to trust this file, which is set up once:
 # - on nuget.org: a Trusted Publishing policy for this repository and the workflow file release.yml
@@ -14,23 +16,24 @@ on:
     tags: [ "v*" ]
 
 jobs:
+  test:
+    uses: ./.github/workflows/dotnet.yml
+
   publish:
+    needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: read
       id-token: write # NuGet/login uses it to prove to nuget.org which workflow is running.
 
     steps:
     - uses: actions/checkout@v7
-    - name: Setup .NET
-      uses: actions/setup-dotnet@v6
-      with:
-        dotnet-version: 10.0.x
-    - name: Test
-      run: dotnet test -c Release
-    - name: Pack
-      run: dotnet pack -c Release -p:Version="${GITHUB_REF_NAME#v}" -p:ContinuousIntegrationBuild=true -o packages
+    - uses: actions/setup-dotnet@v6 # Installs the SDK that global.json selects.
+    - name: Pack # Without the tests, because they use code of others, which must not run with the right to publish.
+      run: |
+        for project in PipeEx PipeEx.ConditionalExpressions PipeEx.ResultChaining PipeEx.StructuredConcurrency; do
+          dotnet pack $project -c Release -p:Version="${GITHUB_REF_NAME#v}" -p:ContinuousIntegrationBuild=true -o packages
+        done
     - name: Get a temporary API key
       id: login
       uses: NuGet/login@v1

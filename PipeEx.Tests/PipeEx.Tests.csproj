@@ -2,7 +2,6 @@
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
-    <IsPackable>false</IsPackable>
     <OutputType>Exe</OutputType>
     <!-- xUnit1051: the tests pass tokens of their own, or none on purpose. -->
     <NoWarn>$(NoWarn);xUnit1051</NoWarn>

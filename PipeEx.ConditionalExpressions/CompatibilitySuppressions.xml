@@ -1,0 +1,11 @@
+<Suppressions>
+  <!-- These overloads only rejected calls at compile time, so no compiled code uses them. -->
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:PipeEx.ConditionalExpressions.IfExpressions.If``1(``0,System.Func{``0,System.Boolean},System.Action,System.Action)</Target><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:PipeEx.ConditionalExpressions.IfExpressions.If``1(``0,System.Func{``0,System.Boolean},System.Action)</Target><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:PipeEx.ConditionalExpressions.IfExpressions.If``1(System.Threading.Tasks.Task{``0},System.Func{``0,System.Boolean},System.Action,System.Action)</Target><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:PipeEx.ConditionalExpressions.IfExpressions.If``1(System.Threading.Tasks.Task{``0},System.Func{``0,System.Boolean},System.Action)</Target><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:PipeEx.ConditionalExpressions.IfExpressions.If``2(``0,System.Func{``0,System.Boolean},System.Func{``1},System.Func{``1})</Target><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:PipeEx.ConditionalExpressions.IfExpressions.If``2(``0,System.Func{``0,System.Boolean},System.Func{``1})</Target><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:PipeEx.ConditionalExpressions.IfExpressions.If``2(System.Threading.Tasks.Task{``0},System.Func{``0,System.Boolean},System.Func{``1},System.Func{``1})</Target><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:PipeEx.ConditionalExpressions.IfExpressions.If``2(System.Threading.Tasks.Task{``0},System.Func{``0,System.Boolean},System.Func{``1})</Target><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+</Suppressions>

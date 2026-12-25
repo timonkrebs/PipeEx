@@ -1,15 +1,14 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework>
-    <Description>Fluent, pipe-like function chaining for C#: passes the result of one function directly into the next, synchronously or asynchronously.</Description>
-    <PackageTags>Pipe, Async, Tuple, Destructuring, Functional, Functional Programming, Expression, Expressions, Fluent, Flow</PackageTags>
+    <Description>Fluent, pipe-like function chaining for C#: passes the result of one function directly into the next.</Description>
+    <PackageTags>$(PackageTags);Tuple</PackageTags>
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- Emits the tuple-arity I overloads (formerly the committed TupleDestructuring.g.cs). -->
-    <ProjectReference Include="..\PipeEx.SourceGenerators\PipeEx.SourceGenerators.csproj"
-                      OutputItemType="Analyzer" ReferenceOutputAssembly="false" PrivateAssets="all" />
+    <!-- Adds the overloads for tuples. -->
+    <ProjectReference Include="..\PipeEx.SourceGenerators\PipeEx.SourceGenerators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
 </Project>
