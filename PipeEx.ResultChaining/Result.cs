@@ -1,13 +1,15 @@
 namespace PipeEx.ResultChaining;
 
 /// <summary>
-/// A lightweight discriminated union that represents either a success (<typeparamref name="TSuccess"/>)
-/// or a failure (<typeparamref name="TFailure"/>).
-/// It is the carrier type used by the result chaining extension methods, so domain methods can be
-/// chained without exceptions for control flow and without any external dependencies.
+/// What a function returns that can fail: a success with a <typeparamref name="TSuccess"/>, or a failure with a <typeparamref name="TFailure"/>.
 /// </summary>
-/// <typeparam name="TSuccess">Represents success, also likely contains any required state/results for processing in the chain.</typeparam>
-/// <typeparam name="TFailure">Represents a failure at some point in the chain.</typeparam>
+/// <remarks>
+/// Values of both types convert to it implicitly. Only if both types are the same, or if the type of the value is an interface, call
+/// <see cref="Success"/> or <see cref="Failure"/>. <c>default</c> is a failure with the default of <typeparamref name="TFailure"/> as its value.
+/// </remarks>
+/// <example><code><![CDATA[
+/// static Result<Order, string> Check(Order order) => order.Lines.Count > 0 ? order : "The order is empty.";
+/// ]]></code></example>
 public readonly struct Result<TSuccess, TFailure>
 {
     private readonly TSuccess success;
@@ -20,72 +22,43 @@ public readonly struct Result<TSuccess, TFailure>
         this.failure = failure;
     }
 
-    /// <summary>
-    /// Gets a value indicating whether the result represents a success.
-    /// </summary>
+    /// <summary>Whether this is a success.</summary>
     public bool IsSuccess { get; }
 
-    /// <summary>
-    /// Gets a value indicating whether the result represents a failure.
-    /// </summary>
+    /// <summary>Whether this is a failure.</summary>
     public bool IsFailure => !IsSuccess;
 
-    /// <summary>
-    /// Gets the success value.
-    /// </summary>
-    /// <exception cref="InvalidOperationException">The result represents a failure.</exception>
-    public TSuccess SuccessValue => IsSuccess ? success : throw new InvalidOperationException("The result represents a failure, not a success.");
+    /// <summary>The value of a success.</summary>
+    /// <exception cref="InvalidOperationException">This is a failure.</exception>
+    public TSuccess SuccessValue => IsSuccess ? success : throw new InvalidOperationException($"The result is not a success, but {this}.");
 
-    /// <summary>
-    /// Gets the failure value.
-    /// </summary>
-    /// <exception cref="InvalidOperationException">The result represents a success.</exception>
-    public TFailure FailureValue => IsFailure ? failure : throw new InvalidOperationException("The result represents a success, not a failure.");
+    /// <summary>The value of a failure.</summary>
+    /// <exception cref="InvalidOperationException">This is a success.</exception>
+    public TFailure FailureValue => IsFailure ? failure : throw new InvalidOperationException($"The result is not a failure, but {this}.");
 
-    /// <summary>
-    /// Creates a result that represents a success.
-    /// </summary>
-    /// <param name="value">The success value.</param>
-    /// <returns>A successful result wrapping <paramref name="value"/>.</returns>
+    /// <summary>Creates a success.</summary>
     public static Result<TSuccess, TFailure> Success(TSuccess value) => new(true, value, default!);
 
-    /// <summary>
-    /// Creates a result that represents a failure.
-    /// </summary>
-    /// <param name="failure">The failure value.</param>
-    /// <returns>A failed result wrapping <paramref name="failure"/>.</returns>
+    /// <summary>Creates a failure.</summary>
     public static Result<TSuccess, TFailure> Failure(TFailure failure) => new(false, default!, failure);
 
-    /// <summary>
-    /// Implicitly wraps a success value in a result.
-    /// </summary>
-    /// <param name="value">The success value.</param>
+    /// <summary>Converts the value to a success.</summary>
     public static implicit operator Result<TSuccess, TFailure>(TSuccess value) => Success(value);
 
-    /// <summary>
-    /// Implicitly wraps a failure value in a result.
-    /// </summary>
-    /// <param name="failure">The failure value.</param>
+    /// <summary>Converts the value to a failure.</summary>
     public static implicit operator Result<TSuccess, TFailure>(TFailure failure) => Failure(failure);
 
-    /// <summary>
-    /// Projects the result to a single value by invoking the matching transformation.
-    /// </summary>
-    /// <typeparam name="TResult">The type of the projection.</typeparam>
-    /// <param name="onSuccess">The transformation applied when the result represents a success.</param>
-    /// <param name="onFailure">The transformation applied when the result represents a failure.</param>
-    /// <returns>The projected value.</returns>
+    /// <summary>Calls the function that fits with the value, and returns its result.</summary>
     public TResult Match<TResult>(Func<TSuccess, TResult> onSuccess, Func<TFailure, TResult> onFailure) =>
         IsSuccess ? onSuccess(success) : onFailure(failure);
 
-    /// <summary>
-    /// Invokes the action that matches the state of the result.
-    /// </summary>
-    /// <param name="onSuccess">The action invoked when the result represents a success.</param>
-    /// <param name="onFailure">The action invoked when the result represents a failure.</param>
+    /// <summary>Calls the action that fits with the value. Nobody would wait for an asynchronous one, so use <see cref="Match"/> for that.</summary>
     public void Switch(Action<TSuccess> onSuccess, Action<TFailure> onFailure)
     {
         if (IsSuccess) onSuccess(success);
         else onFailure(failure);
     }
+
+    /// <summary>Shows whether this is a success and its value, for example <c>Success(5)</c>.</summary>
+    public override string ToString() => IsSuccess ? $"Success({success})" : $"Failure({failure})";
 }

@@ -1,5 +1,7 @@
+using System.Collections.Concurrent;
 using PipeEx;
 using PipeEx.ConditionalExpressions;
+using PipeEx.ResultChaining;
 using PipeEx.StructuredConcurrency;
 
 namespace Consumer.Tests;
@@ -8,44 +10,48 @@ namespace Consumer.Tests;
 // and code in an actor stays in it.
 public class CallersContextTests : StructuredConcurrencyTestBase
 {
-    // Like the context of a UI: everything that is posted to it runs with it as the current one.
+    // Like a UI thread: runs what is posted to it, one after the other.
     private sealed class Context : SynchronizationContext
     {
-        public override void Post(SendOrPostCallback callback, object? state) => ThreadPool.QueueUserWorkItem(_ =>
+        private readonly BlockingCollection<Action> posted = [];
+
+        public Context() => new Thread(() =>
         {
             SetSynchronizationContext(this);
-            try { callback(state); }
-            finally { SetSynchronizationContext(null); }
-        });
+            foreach (var action in posted.GetConsumingEnumerable())
+                action();
+        }) { IsBackground = true }.Start();
+
+        public override void Post(SendOrPostCallback callback, object? state) => posted.Add(() => callback(state));
     }
 
-    private readonly TaskCompletionSource allCallsAreMade = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-    // Leaves the context, like most library code. It does not end before all calls are made: a call that gets an ended task goes
-    // on immediately, and so in the context.
-    private async Task<T> Load<T>(T value)
+    // Waits until the context is free. So it ends after the caller has started to wait for it, and never if the caller blocks the context.
+    // Then it leaves the context, like most library code.
+    private static async Task<T> Load<T>(T value)
     {
-        await allCallsAreMade.Task.ConfigureAwait(false);
+        await Task.Yield();
         await Task.Delay(1).ConfigureAwait(false);
         return value;
     }
 
-    private async Task AssertRunOnTheContext(int functions, Func<Action, Task[]> run)
+    private static Task AssertRunOnTheContext(int functions, Func<Action, Task[]> run)
     {
-        var testContext = SynchronizationContext.Current;
-        var context = new Context();
-        var calls = 0;
-        SynchronizationContext.SetSynchronizationContext(context);
-        var tasks = run(() =>
-        {
-            Assert.Same(context, SynchronizationContext.Current);
-            Interlocked.Increment(ref calls);
-        });
-        SynchronizationContext.SetSynchronizationContext(testContext);
-        allCallsAreMade.SetResult();
+        return Run().WaitAsync(Timeout);
 
-        await Task.WhenAll(tasks).WaitAsync(Timeout);
-        Assert.Equal(functions, calls);
+        async Task Run()
+        {
+            var context = new Context();
+            var calls = 0;
+            SynchronizationContext.SetSynchronizationContext(context);
+            await Task.Yield();   // Goes on in the context.
+
+            await Task.WhenAll(run(() =>
+            {
+                Assert.Same(context, SynchronizationContext.Current);
+                calls++;
+            }));
+            Assert.Equal(functions, calls);
+        }
     }
 
     [Fact]
@@ -71,7 +77,6 @@ public class CallersContextTests : StructuredConcurrencyTestBase
     [Fact]
     public async Task ACustomTaskScheduler_IsKeptToo()
     {
-        allCallsAreMade.SetResult();
         var actor = new ConcurrentExclusiveSchedulerPair().ExclusiveScheduler;
 
         async Task<TaskScheduler> Run() => await 1.I(Load).I(_ => TaskScheduler.Current);
@@ -102,5 +107,32 @@ public class CallersContextTests : StructuredConcurrencyTestBase
         Load(1).Guard(_ => { here(); return true; }, _ => { here(); return Load(1); }).Guard(_ => { here(); return false; }, _ => { }).Else(_ => here()),
         Load(1).Guard(_ => { here(); return false; }, _ => throw new TimeoutException()).Else(_ => { here(); return new ValueTask<int>(Load(1)); }),
         Load(1).Guard(_ => { here(); return true; }, _ => { }).Guard(_ => { here(); return false; }, _ => throw new TimeoutException()),
+    ]);
+
+    private static Task<Result<int, string>> Success(int value) => Load(value).ToSuccess<int, string>();
+    private static Task<Result<int, string>> Failure(string failure) => Load(Result<int, string>.Failure(failure));
+
+    [Fact]
+    public Task ResultChaining() => AssertRunOnTheContext(functions: 34, here =>
+    [
+        Success(1).Then(v => { here(); return Result<int, string>.Success(v); }).Then(v => { here(); return Success(v); }),
+        Success(1).Then(v => { here(); return Result<int, string>.Failure("a"); }, (v, failure) => { here(); return $"{failure} b"; }),
+        Success(1).Then(v => { here(); return Result<int, string>.Failure("a"); }, (v, failure) => { here(); return Result<int, string>.Failure("b"); }),
+        Success(1).Then(v => { here(); return Failure("a"); }, (v, failure) => { here(); return Failure("b"); }),
+        Success(1).Then((v, ct) => { here(); return Failure("a"); }, (v, failure, ct) => { here(); return Failure("b"); }, default),
+        Success(1).IfThen(v => { here(); return true; }, v => { here(); return "a"; }, (v, failure) => { here(); return "b"; }),
+        Success(1).IfThen(v => { here(); return true; }, v => { here(); return Failure("a"); }, (v, failure) => { here(); return Failure("b"); }),
+        Success(1).ThenForEach(
+            v => { here(); return new[] { 1, 2 }; }, (v, item) => { here(); return item == 1 ? v : "a"; }, (v, failure) => { here(); return "b"; }),
+        Success(1).ThenForEach(
+            v => { here(); return new[] { 1, 2 }; }, (v, item) => { here(); return item == 1 ? Success(v) : Failure("a"); },
+            (v, failure) => { here(); return Failure("b"); }),
+        Success(1).ThenWaitForAll((v, results) => { here(); return v; }, v => { here(); return Success(1); }, v => { here(); return Success(2); }),
+        Success(1).ThenWaitForFirst(v => { here(); return Success(v); }),
+        Success(1).ThenWaitForFirst(default, true, (v, ct) => { here(); return Success(v); }),
+        Success(1).ToResult(v => { here(); return $"{v}"; }).ToResult(v => { here(); return Load(v); }),
+        Success(1).Match(v => { here(); return 1; }, failure => 2),
+        Success(1).Match(v => { here(); return Load(1); }, failure => Load(2)),
+        Success(1).Match(v => { here(); return (Task)Load(1); }, failure => Task.CompletedTask),
     ]);
 }

@@ -1,427 +1,308 @@
 namespace PipeEx.ResultChaining;
 
 /// <summary>
-/// A set of extension methods which allow chaining of methods in a fluent, english sentence like chain or flow.
-/// In order to be chained a method need only return a <see cref="Result{TSuccess, TFailure}"/> or a
-/// Task of <see cref="Result{TSuccess, TFailure}"/>, where TSuccess == Success and TFailure == Failure.
+/// Chains jobs: functions that return a <see cref="Result{TSuccess, TFailure}"/> or a task of it. Each job gets the success value of the one before.
+/// After a failure, the rest of the chain is skipped, and it ends with that failure.
 /// </summary>
+/// <remarks>An exception is not a failure. It ends the chain as usual, and no <c>onFailure</c> function runs for it.</remarks>
+/// <example><code><![CDATA[
+/// return await LoadOrderAsync(id).ToSuccess<Order, Failure>()
+///     .Then(Check)
+///     .IfThen(order => order.IsUrgent, BookCourierAsync)
+///     .Then(SaveAsync, onFailure: CancelCourierAsync)
+///     .Match(order => $"Order {order.Id} is on its way.", failure => failure.Reason);
+/// ]]></code></example>
 public static class ResultChaining
 {
-    /// <summary>
-    /// Wraps a value as a successful <see cref="Result{TSuccess, TFailure}"/>, useful for starting a chain.
-    /// </summary>
-    /// <typeparam name="TSuccess">Represents success, also likely contains any required state/results for processing in the chain.</typeparam>
-    /// <typeparam name="TFailure">Represents a failure at some point in the chain.</typeparam>
-    /// <param name="source">The source object.</param>
-    /// <returns>A successful <see cref="Result{TSuccess, TFailure}"/> wrapping the source object.</returns>
-    public static Result<TSuccess, TFailure> ToSuccess<TSuccess, TFailure>(this TSuccess source) =>
-        Result<TSuccess, TFailure>.Success(source);
+    /// <summary>Makes the value a success, for example to start a chain.</summary>
+    public static Result<TSuccess, TFailure> ToSuccess<TSuccess, TFailure>(this TSuccess source) => Result<TSuccess, TFailure>.Success(source);
+
+    /// <summary>Waits for the value and makes it a success, for example to start a chain with an asynchronous function.</summary>
+    public static async Task<Result<TSuccess, TFailure>> ToSuccess<TSuccess, TFailure>(this Task<TSuccess> source) => await source;
+
+    /// <summary>Makes the value a failure.</summary>
+    public static Result<TSuccess, TFailure> ToFailure<TSuccess, TFailure>(this TFailure source) => Result<TSuccess, TFailure>.Failure(source);
+
+    // All links end up in this method or in ThenAsync. They contain the rules for failures.
+    //
+    // Each "in" in this library is only there for the choice of an overload: if two fit a call equally well, C# prefers the one without an "in".
+    // Otherwise, the call would be ambiguous. For example, a function that only throws fits a synchronous job as well as an asynchronous one.
+    // And if the failure is an interface, an onFailure that returns a new NotFound() fits where a failure is wanted as well as where a result is.
 
     /// <summary>
-    /// Wraps a value as a failed <see cref="Result{TSuccess, TFailure}"/>.
+    /// Runs <paramref name="nextJob"/> with the success value. Its success can have another type. After a failure, the failure is passed on.
+    /// If the job fails, <paramref name="onFailure"/> can tidy up. It gets the success value and the failure, and returns the failure to pass on.
     /// </summary>
-    /// <typeparam name="TSuccess">Represents success, also likely contains any required state/results for processing in the chain.</typeparam>
-    /// <typeparam name="TFailure">Represents a failure at some point in the chain.</typeparam>
-    /// <param name="source">The failure object.</param>
-    /// <returns>A failed <see cref="Result{TSuccess, TFailure}"/> wrapping the source object.</returns>
-    public static Result<TSuccess, TFailure> ToFailure<TSuccess, TFailure>(this TFailure source) =>
-        Result<TSuccess, TFailure>.Failure(source);
+    public static Result<TNext, TFailure> Then<TSuccess, TNext, TFailure>(
+        this Result<TSuccess, TFailure> source,
+        Func<TSuccess, Result<TNext, TFailure>> nextJob, in Func<TSuccess, TFailure, TFailure>? onFailure = null)
+    {
+        if (source.IsFailure)
+            return source.FailureValue;
+
+        var tidyUp = onFailure;   // The job can change the variable behind an "in" parameter.
+        var result = nextJob(source.SuccessValue);
+        return result.IsSuccess || tidyUp is null ? result : tidyUp(source.SuccessValue, result.FailureValue);
+    }
+
+    // Not an overload of Then, because an async method cannot have an "in" parameter.
+    private static async Task<Result<TNext, TFailure>> ThenAsync<TSuccess, TNext, TFailure>(
+        this Task<Result<TSuccess, TFailure>> source,
+        Func<TSuccess, Task<Result<TNext, TFailure>>> nextJob, Func<TSuccess, TFailure, Task<TFailure>>? onFailure)
+    {
+        var current = await source;
+        if (current.IsFailure)
+            return current.FailureValue;
+
+        var result = await nextJob(current.SuccessValue);
+        return result.IsSuccess || onFailure is null ? result : await onFailure(current.SuccessValue, result.FailureValue);
+    }
+
+    /// <inheritdoc cref="Then{S, N, F}(Result{S, F}, Func{S, Result{N, F}}, in Func{S, F, F})"/>
+    public static Task<Result<TNext, TFailure>> Then<TSuccess, TNext, TFailure>(
+        this Task<Result<TSuccess, TFailure>> source,
+        Func<TSuccess, Task<Result<TNext, TFailure>>> nextJob, in Func<TSuccess, TFailure, Task<TFailure>>? onFailure = null) =>
+        source.ThenAsync(nextJob, onFailure);
+
+    /// <inheritdoc cref="Then{S, N, F}(Result{S, F}, Func{S, Result{N, F}}, in Func{S, F, F})"/>
+    public static Task<Result<TNext, TFailure>> Then<TSuccess, TNext, TFailure>(
+        this Result<TSuccess, TFailure> source,
+        Func<TSuccess, Task<Result<TNext, TFailure>>> nextJob, in Func<TSuccess, TFailure, Task<TFailure>>? onFailure = null) =>
+        Task.FromResult(source).ThenAsync(nextJob, onFailure);
+
+    /// <inheritdoc cref="Then{S, N, F}(Result{S, F}, Func{S, Result{N, F}}, in Func{S, F, F})"/>
+    public static Task<Result<TNext, TFailure>> Then<TSuccess, TNext, TFailure>(
+        this Task<Result<TSuccess, TFailure>> source,
+        Func<TSuccess, Result<TNext, TFailure>> nextJob, in Func<TSuccess, TFailure, TFailure>? onFailure = null) =>
+        source.ThenAsync(value => Task.FromResult(nextJob(value)), Async(onFailure));
+
+    /// <summary>Runs <paramref name="nextJob"/> with the success value. After a failure, the failure is passed on.</summary>
+    public static Result<TSuccess, TFailure> Then<TSuccess, TFailure>(
+        this Result<TSuccess, TFailure> source, Func<TSuccess, Result<TSuccess, TFailure>> nextJob) =>
+        source.Then<TSuccess, TSuccess, TFailure>(nextJob);
+
+    /// <inheritdoc cref="Then{S, F}(Result{S, F}, Func{S, Result{S, F}})"/>
+    public static Task<Result<TSuccess, TFailure>> Then<TSuccess, TFailure>(
+        this Result<TSuccess, TFailure> source, Func<TSuccess, Task<Result<TSuccess, TFailure>>> nextJob) =>
+        source.Then<TSuccess, TSuccess, TFailure>(nextJob);
+
+    /// <inheritdoc cref="Then{S, F}(Result{S, F}, Func{S, Result{S, F}})"/>
+    public static async Task<Result<TSuccess, TFailure>> Then<TSuccess, TFailure>(
+        this Task<Result<TSuccess, TFailure>> source, Func<TSuccess, Result<TSuccess, TFailure>> nextJob) =>
+        (await source).Then(nextJob);
+
+    /// <inheritdoc cref="Then{S, F}(Result{S, F}, Func{S, Result{S, F}})"/>
+    public static Task<Result<TSuccess, TFailure>> Then<TSuccess, TFailure>(
+        this Task<Result<TSuccess, TFailure>> source, Func<TSuccess, Task<Result<TSuccess, TFailure>>> nextJob) =>
+        source.Then<TSuccess, TSuccess, TFailure>(nextJob);
 
     /// <summary>
-    /// Chains the next job onto the result of the previous one.
-    /// If the <paramref name="source"/> contains a failure, that failure is immediately returned and
-    /// <paramref name="nextJob"/> is not invoked. Otherwise the success value is passed to <paramref name="nextJob"/>.
+    /// Runs <paramref name="nextJob"/> with the success value. After a failure, the failure is passed on.
+    /// If the job fails, <paramref name="onFailure"/> can tidy up. It gets the success value and the failure, and returns the failure to pass on.
+    /// If it returns a success, the failure stays as it is.
     /// </summary>
-    /// <typeparam name="TSuccess">Represents success, also likely contains any required state/results for processing in the chain.</typeparam>
-    /// <typeparam name="TFailure">Represents a failure at some point in the chain.</typeparam>
-    /// <param name="source">The result of the previous link in the chain.</param>
-    /// <param name="nextJob">A func containing the next piece of work in the chain.</param>
-    /// <returns>A <see cref="Result{TSuccess, TFailure}"/>, which enables these extension methods to form a chain.</returns>
     public static Result<TSuccess, TFailure> Then<TSuccess, TFailure>(
         this Result<TSuccess, TFailure> source,
-        Func<TSuccess, Result<TSuccess, TFailure>> nextJob)
-    {
-        if (source.IsFailure)
-            return source;
+        Func<TSuccess, Result<TSuccess, TFailure>> nextJob, Func<TSuccess, TFailure, Result<TSuccess, TFailure>>? onFailure) =>
+        source.Then<TSuccess, TSuccess, TFailure>(
+            nextJob, onFailure is null ? null : (value, failure) => onFailure(value, failure).Match(_ => failure, changed => changed));
 
-        return nextJob(source.SuccessValue);
-    }
+    /// <inheritdoc cref="Then{S, F}(Result{S, F}, Func{S, Result{S, F}}, Func{S, F, Result{S, F}})"/>
+    public static Task<Result<TSuccess, TFailure>> Then<TSuccess, TFailure>(
+        this Task<Result<TSuccess, TFailure>> source,
+        Func<TSuccess, Task<Result<TSuccess, TFailure>>> nextJob, Func<TSuccess, TFailure, Task<Result<TSuccess, TFailure>>>? onFailure) =>
+        source.Then<TSuccess, TSuccess, TFailure>(
+            nextJob, onFailure is null ? null : async (value, failure) => (await onFailure(value, failure)).Match(_ => failure, changed => changed));
 
-    /// <summary>
-    /// Chains the next job onto the result of the previous one.
-    /// If the <paramref name="source"/> contains a failure, that failure is immediately returned and
-    /// <paramref name="nextJob"/> is not invoked. Otherwise the success value is passed to <paramref name="nextJob"/>.
-    /// The <paramref name="onFailure"/> func enables tidying up tasks to be performed if <paramref name="nextJob"/> fails;
-    /// it may mutate the failure but cannot turn it into a success.
-    /// </summary>
-    /// <typeparam name="TSuccess">Represents success, also likely contains any required state/results for processing in the chain.</typeparam>
-    /// <typeparam name="TFailure">Represents a failure at some point in the chain.</typeparam>
-    /// <param name="source">The result of the previous link in the chain.</param>
-    /// <param name="nextJob">A func containing the next piece of work in the chain.</param>
-    /// <param name="onFailure">A func which will be invoked if <paramref name="nextJob"/> fails, it is passed the success value and the failure
-    /// and should perform any tidying up tasks as a result of the failure, before returning the final failure to be passed down the chain.</param>
-    /// <returns>A <see cref="Result{TSuccess, TFailure}"/>, which enables these extension methods to form a chain.</returns>
-    public static Result<TSuccess, TFailure> Then<TSuccess, TFailure>(
-        this Result<TSuccess, TFailure> source,
-        Func<TSuccess, Result<TSuccess, TFailure>> nextJob,
-        Func<TSuccess, TFailure, Result<TSuccess, TFailure>> onFailure)
-    {
-        if (source.IsFailure)
-            return source;
-
-        var currentSuccess = source.SuccessValue;
-        var result = nextJob(currentSuccess);
-
-        if (result.IsSuccess)
-            return result;
-
-        var finalFailure = onFailure(currentSuccess, result.FailureValue);
-
-        return finalFailure.IsFailure ? finalFailure : result.FailureValue;
-    }
-
-    /// <summary>
-    /// Chains the next asynchronous job onto the result of the previous one.
-    /// If the <paramref name="source"/> contains a failure, that failure is immediately returned and
-    /// <paramref name="nextJob"/> is not invoked. Otherwise the success value is passed to <paramref name="nextJob"/>.
-    /// </summary>
-    /// <typeparam name="TSuccess">Represents success, also likely contains any required state/results for processing in the chain.</typeparam>
-    /// <typeparam name="TFailure">Represents a failure at some point in the chain.</typeparam>
-    /// <param name="source">The result of the previous link in the chain.</param>
-    /// <param name="nextJob">A func containing the next piece of work in the chain.</param>
-    /// <returns>A Task of <see cref="Result{TSuccess, TFailure}"/>, which enables these extension methods to form a chain.</returns>
+    /// <inheritdoc cref="Then{S, F}(Result{S, F}, Func{S, Result{S, F}}, Func{S, F, Result{S, F}})"/>
     public static Task<Result<TSuccess, TFailure>> Then<TSuccess, TFailure>(
         this Result<TSuccess, TFailure> source,
-        Func<TSuccess, Task<Result<TSuccess, TFailure>>> nextJob)
-    {
-        if (source.IsFailure)
-            return Task.FromResult(source);
-
-        return nextJob(source.SuccessValue);
-    }
-
-    /// <summary>
-    /// Chains the next asynchronous job onto the result of the previous one.
-    /// If the <paramref name="source"/> contains a failure, that failure is immediately returned and
-    /// <paramref name="nextJob"/> is not invoked. Otherwise the success value is passed to <paramref name="nextJob"/>.
-    /// The <paramref name="onFailure"/> func enables tidying up tasks to be performed if <paramref name="nextJob"/> fails;
-    /// it may mutate the failure but cannot turn it into a success.
-    /// </summary>
-    /// <typeparam name="TSuccess">Represents success, also likely contains any required state/results for processing in the chain.</typeparam>
-    /// <typeparam name="TFailure">Represents a failure at some point in the chain.</typeparam>
-    /// <param name="source">The result of the previous link in the chain.</param>
-    /// <param name="nextJob">A func containing the next piece of work in the chain.</param>
-    /// <param name="onFailure">A func which will be invoked if <paramref name="nextJob"/> fails, it is passed the success value and the failure
-    /// and should perform any tidying up tasks as a result of the failure, before returning the final failure to be passed down the chain.</param>
-    /// <returns>A Task of <see cref="Result{TSuccess, TFailure}"/>, which enables these extension methods to form a chain.</returns>
-    public static Task<Result<TSuccess, TFailure>> Then<TSuccess, TFailure>(
-        this Result<TSuccess, TFailure> source,
-        Func<TSuccess, Task<Result<TSuccess, TFailure>>> nextJob,
-        Func<TSuccess, TFailure, Task<Result<TSuccess, TFailure>>> onFailure) =>
+        Func<TSuccess, Task<Result<TSuccess, TFailure>>> nextJob, Func<TSuccess, TFailure, Task<Result<TSuccess, TFailure>>>? onFailure) =>
         Task.FromResult(source).Then(nextJob, onFailure);
 
-    /// <summary>
-    /// Chains the next job onto the result of the previous asynchronous one.
-    /// The result of the <paramref name="source"/> Task is evaluated and if it contains a failure, that failure is
-    /// immediately returned and <paramref name="nextJob"/> is not invoked. Otherwise the success value is passed to <paramref name="nextJob"/>.
-    /// </summary>
-    /// <typeparam name="TSuccess">Represents success, also likely contains any required state/results for processing in the chain.</typeparam>
-    /// <typeparam name="TFailure">Represents a failure at some point in the chain.</typeparam>
-    /// <param name="source">The resulting Task of the previous link in the chain.</param>
-    /// <param name="nextJob">A func containing the next piece of work in the chain.</param>
-    /// <returns>A Task of <see cref="Result{TSuccess, TFailure}"/>, which enables these extension methods to form a chain.</returns>
+    /// <inheritdoc cref="Then{S, F}(Result{S, F}, Func{S, Result{S, F}}, Func{S, F, Result{S, F}})"/>
     public static async Task<Result<TSuccess, TFailure>> Then<TSuccess, TFailure>(
         this Task<Result<TSuccess, TFailure>> source,
-        Func<TSuccess, Result<TSuccess, TFailure>> nextJob)
-    {
-        var successOrFailure = await source.ConfigureAwait(false);
-        if (successOrFailure.IsFailure)
-            return successOrFailure;
-
-        return nextJob(successOrFailure.SuccessValue);
-    }
+        Func<TSuccess, Result<TSuccess, TFailure>> nextJob, Func<TSuccess, TFailure, Result<TSuccess, TFailure>>? onFailure) =>
+        (await source).Then(nextJob, onFailure);
 
     /// <summary>
-    /// Chains the next job onto the result of the previous asynchronous one.
-    /// The result of the <paramref name="source"/> Task is evaluated and if it contains a failure, that failure is
-    /// immediately returned and <paramref name="nextJob"/> is not invoked. Otherwise the success value is passed to <paramref name="nextJob"/>.
-    /// The <paramref name="onFailure"/> func enables tidying up tasks to be performed if <paramref name="nextJob"/> fails;
-    /// it may mutate the failure but cannot turn it into a success.
+    /// Runs <paramref name="nextJob"/> if <paramref name="condition"/> is true for the success value. Otherwise, that value is passed on.
+    /// If the job fails, <paramref name="onFailure"/> can tidy up, as with <c>Then</c>.
     /// </summary>
-    /// <typeparam name="TSuccess">Represents success, also likely contains any required state/results for processing in the chain.</typeparam>
-    /// <typeparam name="TFailure">Represents a failure at some point in the chain.</typeparam>
-    /// <param name="source">The resulting Task of the previous link in the chain.</param>
-    /// <param name="nextJob">A func containing the next piece of work in the chain.</param>
-    /// <param name="onFailure">A func which will be invoked if <paramref name="nextJob"/> fails, it is passed the success value and the failure
-    /// and should perform any tidying up tasks as a result of the failure, before returning the final failure to be passed down the chain.</param>
-    /// <returns>A Task of <see cref="Result{TSuccess, TFailure}"/>, which enables these extension methods to form a chain.</returns>
-    public static async Task<Result<TSuccess, TFailure>> Then<TSuccess, TFailure>(
-        this Task<Result<TSuccess, TFailure>> source,
-        Func<TSuccess, Result<TSuccess, TFailure>> nextJob,
-        Func<TSuccess, TFailure, Result<TSuccess, TFailure>> onFailure)
-    {
-        var successOrFailure = await source.ConfigureAwait(false);
-        return successOrFailure.Then(nextJob, onFailure);
-    }
-
-    /// <summary>
-    /// Chains the next asynchronous job onto the result of the previous one.
-    /// The result of the <paramref name="source"/> Task is evaluated and if it contains a failure, that failure is
-    /// immediately returned and <paramref name="nextJob"/> is not invoked. Otherwise the success value is passed to <paramref name="nextJob"/>.
-    /// </summary>
-    /// <typeparam name="TSuccess">Represents success, also likely contains any required state/results for processing in the chain.</typeparam>
-    /// <typeparam name="TFailure">Represents a failure at some point in the chain.</typeparam>
-    /// <param name="source">The resulting Task of the previous link in the chain.</param>
-    /// <param name="nextJob">A func containing the next piece of work in the chain.</param>
-    /// <returns>A Task of <see cref="Result{TSuccess, TFailure}"/>, which enables these extension methods to form a chain.</returns>
-    public static Task<Result<TSuccess, TFailure>> Then<TSuccess, TFailure>(
-        this Task<Result<TSuccess, TFailure>> source,
-        Func<TSuccess, Task<Result<TSuccess, TFailure>>> nextJob) =>
-        source.Then((success, _) => nextJob(success), CancellationToken.None);
-
-    /// <summary>
-    /// Chains the next asynchronous job onto the result of the previous one.
-    /// The result of the <paramref name="source"/> Task is evaluated and if it contains a failure, that failure is
-    /// immediately returned and <paramref name="nextJob"/> is not invoked. Otherwise the success value is passed to <paramref name="nextJob"/>.
-    /// The <paramref name="onFailure"/> func enables tidying up tasks to be performed if <paramref name="nextJob"/> fails;
-    /// it may mutate the failure but cannot turn it into a success.
-    /// </summary>
-    /// <typeparam name="TSuccess">Represents success, also likely contains any required state/results for processing in the chain.</typeparam>
-    /// <typeparam name="TFailure">Represents a failure at some point in the chain.</typeparam>
-    /// <param name="source">The resulting Task of the previous link in the chain.</param>
-    /// <param name="nextJob">A func containing the next piece of work in the chain.</param>
-    /// <param name="onFailure">A func which will be invoked if <paramref name="nextJob"/> fails, it is passed the success value and the failure
-    /// and should perform any tidying up tasks as a result of the failure, before returning the final failure to be passed down the chain.</param>
-    /// <returns>A Task of <see cref="Result{TSuccess, TFailure}"/>, which enables these extension methods to form a chain.</returns>
-    public static Task<Result<TSuccess, TFailure>> Then<TSuccess, TFailure>(
-        this Task<Result<TSuccess, TFailure>> source,
-        Func<TSuccess, Task<Result<TSuccess, TFailure>>> nextJob,
-        Func<TSuccess, TFailure, Task<Result<TSuccess, TFailure>>> onFailure) =>
-        source.Then(
-            (success, _) => nextJob(success),
-            (success, failure, _) => onFailure(success, failure),
-            CancellationToken.None);
-
-    /// <summary>
-    /// Chains the next job onto the result of the previous one, but only invokes <paramref name="nextJob"/>
-    /// if the <paramref name="condition"/> func evaluates to true.
-    /// If the <paramref name="source"/> contains a failure, that failure is immediately returned.
-    /// If the <paramref name="condition"/> func evaluates to false, the current success value is passed down the chain unchanged.
-    /// </summary>
-    /// <typeparam name="TSuccess">Represents success, also likely contains any required state/results for processing in the chain.</typeparam>
-    /// <typeparam name="TFailure">Represents a failure at some point in the chain.</typeparam>
-    /// <param name="source">The result of the previous link in the chain.</param>
-    /// <param name="condition">This func will be invoked first, only if true is returned will <paramref name="nextJob"/> be invoked,
-    /// otherwise the current success value will be passed to the next link in the chain.</param>
-    /// <param name="nextJob">A func containing the next piece of work in the chain.</param>
-    /// <param name="onFailure">A func which will be invoked if <paramref name="nextJob"/> fails, it is passed the success value and the failure
-    /// and should perform any tidying up tasks as a result of the failure, before returning the final failure to be passed down the chain.</param>
-    /// <returns>A <see cref="Result{TSuccess, TFailure}"/>, which enables these extension methods to form a chain.</returns>
     public static Result<TSuccess, TFailure> IfThen<TSuccess, TFailure>(
-        this Result<TSuccess, TFailure> source,
-        Func<TSuccess, bool> condition,
-        Func<TSuccess, Result<TSuccess, TFailure>> nextJob,
-        Func<TSuccess, TFailure, Result<TSuccess, TFailure>>? onFailure = null)
-    {
-        if (source.IsFailure)
-            return source;
+        this Result<TSuccess, TFailure> source, Func<TSuccess, bool> condition,
+        Func<TSuccess, Result<TSuccess, TFailure>> nextJob, Func<TSuccess, TFailure, Result<TSuccess, TFailure>>? onFailure = null) =>
+        source.Then(value => condition(value) ? nextJob(value) : value, onFailure);
 
-        if (condition(source.SuccessValue) is false)
-            return source;
-
-        return onFailure is null ? source.Then(nextJob) : source.Then(nextJob, onFailure);
-    }
-
-    /// <summary>
-    /// Chains the next asynchronous job onto the result of the previous one, but only invokes <paramref name="nextJob"/>
-    /// if the <paramref name="condition"/> func evaluates to true.
-    /// The result of the <paramref name="source"/> Task is evaluated and if it contains a failure, that failure is immediately returned.
-    /// If the <paramref name="condition"/> func evaluates to false, the current success value is passed down the chain unchanged.
-    /// </summary>
-    /// <typeparam name="TSuccess">Represents success, also likely contains any required state/results for processing in the chain.</typeparam>
-    /// <typeparam name="TFailure">Represents a failure at some point in the chain.</typeparam>
-    /// <param name="source">The resulting Task of the previous link in the chain.</param>
-    /// <param name="condition">This func will be invoked first, only if true is returned will <paramref name="nextJob"/> be invoked,
-    /// otherwise the current success value will be passed to the next link in the chain.</param>
-    /// <param name="nextJob">A func containing the next piece of work in the chain.</param>
-    /// <param name="onFailure">A func which will be invoked if <paramref name="nextJob"/> fails, it is passed the success value and the failure
-    /// and should perform any tidying up tasks as a result of the failure, before returning the final failure to be passed down the chain.</param>
-    /// <returns>A Task of <see cref="Result{TSuccess, TFailure}"/>, which enables these extension methods to form a chain.</returns>
+    /// <inheritdoc cref="IfThen{S, F}(Result{S, F}, Func{S, bool}, Func{S, Result{S, F}}, Func{S, F, Result{S, F}})"/>
     public static Task<Result<TSuccess, TFailure>> IfThen<TSuccess, TFailure>(
-        this Task<Result<TSuccess, TFailure>> source,
-        Func<TSuccess, bool> condition,
-        Func<TSuccess, Task<Result<TSuccess, TFailure>>> nextJob,
-        Func<TSuccess, TFailure, Task<Result<TSuccess, TFailure>>>? onFailure = null)
-    {
-        Func<TSuccess, TFailure, CancellationToken, Task<Result<TSuccess, TFailure>>>? wrappedOnFailure = null;
-        if (onFailure is not null)
-        {
-            var capturedOnFailure = onFailure;
-            wrappedOnFailure = (success, failure, _) => capturedOnFailure(success, failure);
-        }
+        this Task<Result<TSuccess, TFailure>> source, Func<TSuccess, bool> condition,
+        Func<TSuccess, Task<Result<TSuccess, TFailure>>> nextJob, Func<TSuccess, TFailure, Task<Result<TSuccess, TFailure>>>? onFailure = null) =>
+        source.Then(value => condition(value) ? nextJob(value) : Task.FromResult<Result<TSuccess, TFailure>>(value), onFailure);
 
-        return source.IfThen(
-            (success, _) => condition(success),
-            (success, _) => nextJob(success),
-            CancellationToken.None,
-            true,
-            wrappedOnFailure);
-    }
+    /// <inheritdoc cref="IfThen{S, F}(Result{S, F}, Func{S, bool}, Func{S, Result{S, F}}, Func{S, F, Result{S, F}})"/>
+    public static Task<Result<TSuccess, TFailure>> IfThen<TSuccess, TFailure>(
+        this in Result<TSuccess, TFailure> source, Func<TSuccess, bool> condition,
+        Func<TSuccess, Task<Result<TSuccess, TFailure>>> nextJob, Func<TSuccess, TFailure, Task<Result<TSuccess, TFailure>>>? onFailure = null) =>
+        Task.FromResult(source).IfThen(condition, nextJob, onFailure);
+
+    /// <inheritdoc cref="IfThen{S, F}(Result{S, F}, Func{S, bool}, Func{S, Result{S, F}}, Func{S, F, Result{S, F}})"/>
+    public static Task<Result<TSuccess, TFailure>> IfThen<TSuccess, TFailure>(
+        this Task<Result<TSuccess, TFailure>> source, in Func<TSuccess, bool> condition,
+        Func<TSuccess, Result<TSuccess, TFailure>> nextJob, Func<TSuccess, TFailure, Result<TSuccess, TFailure>>? onFailure = null) =>
+        source.IfThen(condition, value => Task.FromResult(nextJob(value)), Async(onFailure));
 
     /// <summary>
-    /// Chains a job which is executed once per item produced by <paramref name="itemsToIterateOver"/>.
-    /// The result of the <paramref name="source"/> Task is evaluated and if it contains a failure, that failure is immediately returned.
-    /// Each successful result is passed to the task for the next item; the loop breaks on the first failure.
+    /// Runs <paramref name="taskForEachItem"/> for one item after the other, until it fails. For the first item, it gets the success value,
+    /// for each further one the value that it has returned before. If it fails, <paramref name="onFailure"/> can tidy up, as with <c>Then</c>.
+    /// It gets the value from before the first item.
     /// </summary>
-    /// <typeparam name="TSuccess">Represents success, also likely contains any required state/results for processing in the chain.</typeparam>
-    /// <typeparam name="TFailure">Represents a failure at some point in the chain.</typeparam>
-    /// <typeparam name="TItem">The type to be iterated over.</typeparam>
-    /// <param name="source">The resulting Task of the previous link in the chain.</param>
-    /// <param name="itemsToIterateOver">A func which should produce an IEnumerable of <typeparamref name="TItem"/>.</param>
-    /// <param name="taskForEachItem">A func which will be called for each <typeparamref name="TItem"/> and should return a Task of <see cref="Result{TSuccess, TFailure}"/>.</param>
-    /// <param name="onFailure">A func which will be invoked if any iteration fails, it is passed the success value and the failure
-    /// and should perform any tidying up tasks as a result of the failure, before returning the final failure to be passed down the chain.</param>
-    /// <returns>A Task of <see cref="Result{TSuccess, TFailure}"/>, which enables these extension methods to form a chain.</returns>
+    public static Result<TSuccess, TFailure> ThenForEach<TSuccess, TFailure, TItem>(
+        this Result<TSuccess, TFailure> source, Func<TSuccess, IEnumerable<TItem>> itemsToIterateOver,
+        Func<TSuccess, TItem, Result<TSuccess, TFailure>> taskForEachItem, Func<TSuccess, TFailure, Result<TSuccess, TFailure>>? onFailure = null) =>
+        source.Then(value =>
+        {
+            foreach (var item in itemsToIterateOver(value))
+            {
+                var result = taskForEachItem(value, item);
+                if (result.IsFailure)
+                    return result;
+
+                value = result.SuccessValue;
+            }
+
+            return value;
+        }, onFailure);
+
+    /// <inheritdoc cref="ThenForEach{S, F, I}(Result{S, F}, Func{S, IEnumerable{I}}, Func{S, I, Result{S, F}}, Func{S, F, Result{S, F}})"/>
     public static Task<Result<TSuccess, TFailure>> ThenForEach<TSuccess, TFailure, TItem>(
-        this Task<Result<TSuccess, TFailure>> source,
-        Func<TSuccess, IEnumerable<TItem>> itemsToIterateOver,
+        this Task<Result<TSuccess, TFailure>> source, Func<TSuccess, IEnumerable<TItem>> itemsToIterateOver,
         Func<TSuccess, TItem, Task<Result<TSuccess, TFailure>>> taskForEachItem,
-        Func<TSuccess, TFailure, Task<Result<TSuccess, TFailure>>>? onFailure = null)
-    {
-        Func<TSuccess, TFailure, CancellationToken, Task<Result<TSuccess, TFailure>>>? wrappedOnFailure = null;
-        if (onFailure is not null)
+        Func<TSuccess, TFailure, Task<Result<TSuccess, TFailure>>>? onFailure = null) =>
+        source.Then(async value =>
         {
-            var capturedOnFailure = onFailure;
-            wrappedOnFailure = (success, failure, _) => capturedOnFailure(success, failure);
-        }
+            foreach (var item in itemsToIterateOver(value))
+            {
+                var result = await taskForEachItem(value, item);
+                if (result.IsFailure)
+                    return result;
 
-        return source.ThenForEach(
-            itemsToIterateOver,
-            (success, item, _) => taskForEachItem(success, item),
-            CancellationToken.None,
-            true,
-            wrappedOnFailure);
+                value = result.SuccessValue;
+            }
+
+            return value;
+        }, onFailure);
+
+    /// <inheritdoc cref="ThenForEach{S, F, I}(Result{S, F}, Func{S, IEnumerable{I}}, Func{S, I, Result{S, F}}, Func{S, F, Result{S, F}})"/>
+    public static Task<Result<TSuccess, TFailure>> ThenForEach<TSuccess, TFailure, TItem>(
+        this in Result<TSuccess, TFailure> source, Func<TSuccess, IEnumerable<TItem>> itemsToIterateOver,
+        Func<TSuccess, TItem, Task<Result<TSuccess, TFailure>>> taskForEachItem,
+        Func<TSuccess, TFailure, Task<Result<TSuccess, TFailure>>>? onFailure = null) =>
+        Task.FromResult(source).ThenForEach(itemsToIterateOver, taskForEachItem, onFailure);
+
+    /// <inheritdoc cref="ThenForEach{S, F, I}(Result{S, F}, Func{S, IEnumerable{I}}, Func{S, I, Result{S, F}}, Func{S, F, Result{S, F}})"/>
+    public static Task<Result<TSuccess, TFailure>> ThenForEach<TSuccess, TFailure, TItem>(
+        this Task<Result<TSuccess, TFailure>> source, in Func<TSuccess, IEnumerable<TItem>> itemsToIterateOver,
+        Func<TSuccess, TItem, Result<TSuccess, TFailure>> taskForEachItem, Func<TSuccess, TFailure, Result<TSuccess, TFailure>>? onFailure = null) =>
+        source.ThenForEach(itemsToIterateOver, (value, item) => Task.FromResult(taskForEachItem(value, item)), Async(onFailure));
+
+    /// <summary>
+    /// Converts the success value to another type. An asynchronous conversion is awaited. A failure is passed on.
+    /// If the conversion itself can fail, use <c>Then</c>.
+    /// </summary>
+    public static Result<TResult, TFailure> ToResult<TResult, TSuccess, TFailure>(
+        this Result<TSuccess, TFailure> source, Func<TSuccess, TResult> convertToResult) =>
+        source.Then<TSuccess, TResult, TFailure>(value => convertToResult(value));
+
+    /// <inheritdoc cref="ToResult{R, S, F}(Result{S, F}, Func{S, R})"/>
+    public static async Task<Result<TResult, TFailure>> ToResult<TResult, TSuccess, TFailure>(
+        this Task<Result<TSuccess, TFailure>> source, Func<TSuccess, TResult> convertToResult) =>
+        (await source).ToResult(convertToResult);
+
+    /// <inheritdoc cref="ToResult{R, S, F}(Result{S, F}, Func{S, R})"/>
+    public static Task<Result<TResult, TFailure>> ToResult<TResult, TSuccess, TFailure>(
+        this in Result<TSuccess, TFailure> source, Func<TSuccess, Task<TResult>> convertToResult) =>
+        Task.FromResult(source).ToResult(convertToResult);
+
+    /// <inheritdoc cref="ToResult{R, S, F}(Result{S, F}, Func{S, R})"/>
+    public static Task<Result<TResult, TFailure>> ToResult<TResult, TSuccess, TFailure>(
+        this Task<Result<TSuccess, TFailure>> source, in Func<TSuccess, Task<TResult>> convertToResult)
+    {
+        var convert = convertToResult;   // A lambda cannot use an "in" parameter.
+        return source.Then<TSuccess, TResult, TFailure>(async value => await convert(value));
     }
 
     /// <summary>
-    /// Converts the success value at the end of a chain to a new type <typeparamref name="TResult"/>,
-    /// if all operations in the chain have been successful. A failure cascades through unchanged.
+    /// Runs all jobs at the same time, all with the same success value, and waits until all of them have ended.
+    /// <paramref name="resultMergingStrategy"/> gets this value and the results in the order of the jobs, and returns the result to pass on.
+    /// After a failure, no job runs, and the failure is passed on.
     /// </summary>
-    /// <typeparam name="TResult">The new type to convert the success value into.</typeparam>
-    /// <typeparam name="TSuccess">Represents success, also likely contains any required state/results for processing in the chain.</typeparam>
-    /// <typeparam name="TFailure">Represents a failure at some point in the chain.</typeparam>
-    /// <param name="source">The result of the previous link in the chain.</param>
-    /// <param name="convertToResult">A func provided to do the conversion.</param>
-    /// <returns>A <see cref="Result{TResult, TFailure}"/>, where the success value has been converted.</returns>
-    public static Result<TResult, TFailure> ToResult<TResult, TSuccess, TFailure>(
-        this Result<TSuccess, TFailure> source,
-        Func<TSuccess, TResult> convertToResult) =>
-        source.Match<Result<TResult, TFailure>>(
-            success => convertToResult(success),
-            failure => failure);
-
-    /// <summary>
-    /// Converts the success value at the end of an asynchronous chain to a new type <typeparamref name="TResult"/>,
-    /// if all operations in the chain have been successful. A failure cascades through unchanged.
-    /// </summary>
-    /// <typeparam name="TResult">The new type to convert the success value into.</typeparam>
-    /// <typeparam name="TSuccess">Represents success, also likely contains any required state/results for processing in the chain.</typeparam>
-    /// <typeparam name="TFailure">Represents a failure at some point in the chain.</typeparam>
-    /// <param name="source">The resulting Task of the previous link in the chain.</param>
-    /// <param name="convertToResult">A func provided to do the conversion.</param>
-    /// <returns>A Task of <see cref="Result{TResult, TFailure}"/>, where the success value has been converted.</returns>
-    public static Task<Result<TResult, TFailure>> ToResult<TResult, TSuccess, TFailure>(
-        this Task<Result<TSuccess, TFailure>> source,
-        Func<TSuccess, TResult> convertToResult) =>
-        source.ToResult(convertToResult, CancellationToken.None);
-
-    /// <summary>
-    /// Chains an array of jobs which will be executed in parallel. This method will return once all jobs have completed.
-    /// The result of the <paramref name="source"/> Task is evaluated and if it contains a failure, that failure is immediately returned.
-    /// Please note, all jobs receive the same success value, so care must be taken around any mutation of any state on it.
-    /// This library cannot know how to merge the result of each job, so a <paramref name="resultMergingStrategy"/> must be provided.
-    /// Another overload of this method provides a naive default merging strategy.
-    /// </summary>
-    /// <typeparam name="TSuccess">Represents success, also likely contains any required state/results for processing in the chain.</typeparam>
-    /// <typeparam name="TFailure">Represents a failure at some point in the chain.</typeparam>
-    /// <param name="source">The resulting Task of the previous link in the chain.</param>
-    /// <param name="resultMergingStrategy">A func which is passed the original success value and a list of results from the jobs,
-    /// it should decide how to merge the results once they have all returned i.e. what to return from this method.</param>
-    /// <param name="tasks">A list of jobs to execute in parallel.</param>
-    /// <returns>A Task of <see cref="Result{TSuccess, TFailure}"/>, which enables these extension methods to form a chain.</returns>
     public static Task<Result<TSuccess, TFailure>> ThenWaitForAll<TSuccess, TFailure>(
         this Task<Result<TSuccess, TFailure>> source,
         Func<TSuccess, List<Result<TSuccess, TFailure>>, Result<TSuccess, TFailure>> resultMergingStrategy,
         params Func<TSuccess, Task<Result<TSuccess, TFailure>>>[] tasks) =>
-        source.ThenWaitForAll(
-            (success, _, results) => resultMergingStrategy(success, results),
-            CancellationToken.None,
-            true,
-            Array.ConvertAll(tasks, task => new Func<TSuccess, CancellationToken, Task<Result<TSuccess, TFailure>>>((success, _) => task(success))));
-
-    /// <summary>
-    /// Chains an array of jobs which will be executed in parallel. This method will return once all jobs have completed.
-    /// The result of the <paramref name="source"/> Task is evaluated and if it contains a failure, that failure is immediately returned.
-    /// Please note, all jobs receive the same success value, so care must be taken around any mutation of any state on it.
-    /// The naive default result merging strategy is to return the first failure if any jobs return a failure,
-    /// otherwise return the original success value passed into this method.
-    /// A better strategy can <i>and should</i> be provided using the overload of this method.
-    /// </summary>
-    /// <typeparam name="TSuccess">Represents success, also likely contains any required state/results for processing in the chain.</typeparam>
-    /// <typeparam name="TFailure">Represents a failure at some point in the chain.</typeparam>
-    /// <param name="source">The resulting Task of the previous link in the chain.</param>
-    /// <param name="tasks">A list of jobs to execute in parallel.</param>
-    /// <returns>A Task of <see cref="Result{TSuccess, TFailure}"/>, which enables these extension methods to form a chain.</returns>
-    public static async Task<Result<TSuccess, TFailure>> ThenWaitForAll<TSuccess, TFailure>(
-        this Task<Result<TSuccess, TFailure>> source,
-        params Func<TSuccess, Task<Result<TSuccess, TFailure>>>[] tasks)
-    {
-        static Result<TSuccess, TFailure> DefaultResultMergingStrategy(TSuccess input, List<Result<TSuccess, TFailure>> results)
+        source.Then(async value =>
         {
-            return results.Any(x => x.IsFailure) ? results.First(x => x.IsFailure) : input;
-        }
+            if (tasks.Length == 0)
+                return value;
 
-        return await source.ThenWaitForAll(DefaultResultMergingStrategy, tasks).ConfigureAwait(false);
-    }
+            // The async lambda makes a job that throws right away fail like any other one. Otherwise, nobody would wait for the jobs before it.
+            var results = await Task.WhenAll(tasks.Select(async task => await task(value)));
+            return resultMergingStrategy(value, [.. results]);
+        });
+
+    /// <inheritdoc cref="ThenWaitForAll{S, F}(Task{Result{S, F}}, Func{S, List{Result{S, F}}, Result{S, F}}, Func{S, Task{Result{S, F}}}[])"/>
+    public static Task<Result<TSuccess, TFailure>> ThenWaitForAll<TSuccess, TFailure>(
+        this Result<TSuccess, TFailure> source,
+        Func<TSuccess, List<Result<TSuccess, TFailure>>, Result<TSuccess, TFailure>> resultMergingStrategy,
+        params Func<TSuccess, Task<Result<TSuccess, TFailure>>>[] tasks) =>
+        Task.FromResult(source).ThenWaitForAll(resultMergingStrategy, tasks);
 
     /// <summary>
-    /// Chains an array of jobs which will be executed in parallel. This method will return immediately once the first job has completed.
-    /// The result of the <paramref name="source"/> Task is evaluated and if it contains a failure, that failure is immediately returned.
-    /// The result of the first completed job will be returned. The results of the other jobs are ignored.
-    /// The remaining jobs are not cancelled (the jobs in this overload accept no cancellation token) and keep running to
-    /// completion; their exceptions are observed so they do not surface as an unobserved task exception. Use the cancellation
-    /// overload in <see cref="ResultChainingWithCancellation"/> to signal cancellation to the losing jobs.
-    /// Please note, all jobs receive the same success value, so care must be taken around any mutation of any state on it.
+    /// Runs all jobs at the same time, all with the same success value, and waits until all of them have ended.
+    /// Passes on the first failure in the order of the jobs. If all succeed, it passes on the value from before them, and theirs are lost.
+    /// To use theirs, pass a function that merges the results as the first argument. After a failure, no job runs, and the failure is passed on.
     /// </summary>
-    /// <typeparam name="TSuccess">Represents success, also likely contains any required state/results for processing in the chain.</typeparam>
-    /// <typeparam name="TFailure">Represents a failure at some point in the chain.</typeparam>
-    /// <param name="source">The resulting Task of the previous link in the chain.</param>
-    /// <param name="tasks">A list of jobs to execute in parallel.</param>
-    /// <returns>A Task of <see cref="Result{TSuccess, TFailure}"/>, which enables these extension methods to form a chain.</returns>
-    public static async Task<Result<TSuccess, TFailure>> ThenWaitForFirst<TSuccess, TFailure>(
-        this Task<Result<TSuccess, TFailure>> source,
-        params Func<TSuccess, Task<Result<TSuccess, TFailure>>>[] tasks)
-    {
-        var successOrFailure = await source.ConfigureAwait(false);
-        if (successOrFailure.IsFailure)
-            return successOrFailure;
+    public static Task<Result<TSuccess, TFailure>> ThenWaitForAll<TSuccess, TFailure>(
+        this Task<Result<TSuccess, TFailure>> source, params Func<TSuccess, Task<Result<TSuccess, TFailure>>>[] tasks) =>
+        source.ThenWaitForAll((value, results) => results.FirstOrDefault(result => result.IsFailure, value), tasks);
 
-        if (tasks.Length == 0)
-            return successOrFailure;
+    /// <inheritdoc cref="ThenWaitForAll{S, F}(Task{Result{S, F}}, Func{S, Task{Result{S, F}}}[])"/>
+    public static Task<Result<TSuccess, TFailure>> ThenWaitForAll<TSuccess, TFailure>(
+        this Result<TSuccess, TFailure> source, params Func<TSuccess, Task<Result<TSuccess, TFailure>>>[] tasks) =>
+        Task.FromResult(source).ThenWaitForAll(tasks);
 
-        var currentSuccess = successOrFailure.SuccessValue;
-        var runningTasks = tasks.Select(task => task(currentSuccess)).ToList();
-        var winner = await Task.WhenAny(runningTasks).ConfigureAwait(false);
+    /// <summary>
+    /// Runs all jobs at the same time, all with the same success value, and passes on the result of the one that ends first, also if it is
+    /// a failure. The others keep running, but what comes out of them is ignored. To cancel them, use the overload with a token.
+    /// After a failure, no job runs, and the failure is passed on.
+    /// </summary>
+    public static Task<Result<TSuccess, TFailure>> ThenWaitForFirst<TSuccess, TFailure>(
+        this Task<Result<TSuccess, TFailure>> source, params Func<TSuccess, Task<Result<TSuccess, TFailure>>>[] tasks) =>
+        source.ThenWaitForFirst(CancellationToken.None, true, Array.ConvertAll(
+            tasks, task => new Func<TSuccess, CancellationToken, Task<Result<TSuccess, TFailure>>>((value, _) => task(value))));
 
-        // The losing jobs keep running; observe their exceptions once they finish so they do not
-        // surface as an UnobservedTaskException. This must be wired up before awaiting the winner,
-        // otherwise a faulting winner would throw here and skip the observation.
-        _ = Task.WhenAll(runningTasks).ContinueWith(
-            t => { _ = t.Exception; },
-            CancellationToken.None,
-            TaskContinuationOptions.ExecuteSynchronously,
-            TaskScheduler.Default);
+    /// <inheritdoc cref="ThenWaitForFirst{S, F}(Task{Result{S, F}}, Func{S, Task{Result{S, F}}}[])"/>
+    public static Task<Result<TSuccess, TFailure>> ThenWaitForFirst<TSuccess, TFailure>(
+        this Result<TSuccess, TFailure> source, params Func<TSuccess, Task<Result<TSuccess, TFailure>>>[] tasks) =>
+        Task.FromResult(source).ThenWaitForFirst(tasks);
 
-        return await winner.ConfigureAwait(false);
-    }
+    /// <summary>Ends a chain: calls the function that fits with the value, waits for it if it is asynchronous, and returns its result.</summary>
+    public static async Task<TResult> Match<TSuccess, TFailure, TResult>(
+        this Task<Result<TSuccess, TFailure>> source, Func<TSuccess, TResult> onSuccess, Func<TFailure, TResult> onFailure) =>
+        (await source).Match(onSuccess, onFailure);
+
+    /// <inheritdoc cref="Match{S, F, R}(Task{Result{S, F}}, Func{S, R}, Func{F, R})"/>
+    public static async Task<TResult> Match<TSuccess, TFailure, TResult>(
+        this Task<Result<TSuccess, TFailure>> source, Func<TSuccess, Task<TResult>> onSuccess, Func<TFailure, Task<TResult>> onFailure) =>
+        await (await source).Match(onSuccess, onFailure);
+
+    /// <summary>Ends a chain: calls the function that fits with the value, and waits for it.</summary>
+    public static async Task Match<TSuccess, TFailure>(
+        this Task<Result<TSuccess, TFailure>> source, Func<TSuccess, Task> onSuccess, Func<TFailure, Task> onFailure) =>
+        await (await source).Match(onSuccess, onFailure);
+
+    private static Func<TSuccess, TFailure, Task<TResult>>? Async<TSuccess, TFailure, TResult>(Func<TSuccess, TFailure, TResult>? onFailure) =>
+        onFailure is null ? null : (value, failure) => Task.FromResult(onFailure(value, failure));
 }
