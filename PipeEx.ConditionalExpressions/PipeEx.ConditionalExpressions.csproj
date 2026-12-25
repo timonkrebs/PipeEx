@@ -6,4 +6,8 @@
     <PackageTags>Pipe, Async, Tuple, Destructuring, Functional, Functional Programming, Conditional Expression, Conditional, Expression, Expressions, Fluent, Flow</PackageTags>
   </PropertyGroup>
 
+  <ItemGroup>
+    <Compile Include="..\PipeEx\OverloadResolutionPriorityAttribute.cs" />
+  </ItemGroup>
+
 </Project>
