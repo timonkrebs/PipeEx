@@ -2,8 +2,6 @@ using System.Runtime.CompilerServices;
 using PipeEx;
 using PipeEx.StructuredConcurrency;
 
-// Outside the PipeEx namespace on purpose, like the code that uses the packages
-// (see StructuredConcurrencyOverloadResolutionTests).
 namespace Consumer.Tests;
 
 // What pipes leave behind in memory. No other test runs at the same time, because it would change the result.
@@ -69,14 +67,15 @@ public class StructuredConcurrencyMemoryTests : StructuredConcurrencyTestBase
     [Fact]
     public async Task LongPipe_WithManyLetValues()
     {
-        static async Task<byte[]> LoadAsync()
-        {
-            await Task.Yield();
-            return new byte[100];
-        }
-
         var pipe = Pipe(Job());
-        await AssertLeavesNothingBehind(async () => await (pipe = pipe.Let(_ => LoadAsync()).I((v, _) => v)));
+        await AssertLeavesNothingBehind(async () =>
+        {
+            // The value ends after it has been added. Much less would stay behind of one that has already ended by then.
+            var value = new TaskCompletionSource<byte[]>();
+            pipe = pipe.Let(_ => value.Task).I((v, _) => v);
+            value.SetResult(new byte[100]);
+            await pipe;
+        });
     }
 
     [Fact]

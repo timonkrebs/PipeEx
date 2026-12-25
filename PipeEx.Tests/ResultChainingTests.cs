@@ -1,473 +1,315 @@
 using PipeEx.ResultChaining;
-using static BunsenBurner.ArrangeActAssert;
 
-namespace PipeEx.Tests;
+namespace Consumer.Tests;
 
 public class ResultChainingTests
 {
-    private static Task<Result<int, string>> StartWith(int value) => Task.FromResult(Result<int, string>.Success(value));
+    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
 
-    private static Task<Result<int, string>> StartWithFailure(string failure) => Task.FromResult(Result<int, string>.Failure(failure));
+    private static Result<int, string> Success(int value) => Result<int, string>.Success(value);
+    private static Result<int, string> Failure(string failure) => Result<int, string>.Failure(failure);
+    private static Task<Result<int, string>> Async(Result<int, string> result) => Task.FromResult(result);
 
-    [Fact]
-    public Task Result_ImplicitConversions() => Arrange(() => 5)
-        .Act(x =>
-        {
-            Result<int, string> success = x;
-            Result<int, string> failure = "boom";
-            return (success, failure);
-        })
-        .Assert(r =>
-        {
-            Assert.True(r.success.IsSuccess);
-            Assert.Equal(5, r.success.SuccessValue);
-            Assert.True(r.failure.IsFailure);
-            Assert.Equal("boom", r.failure.FailureValue);
-        });
+    private static T NotExpected<T>() => throw new InvalidOperationException("This function must not run.");
 
     [Fact]
-    public Task Result_Match() => Arrange(() => (Result<int, string>.Success(5), Result<int, string>.Failure("boom")))
-        .Act(x => (x.Item1.Match(s => $"S{s}", f => $"F{f}"), x.Item2.Match(s => $"S{s}", f => $"F{f}")))
-        .Assert(r =>
-        {
-            Assert.Equal("S5", r.Item1);
-            Assert.Equal("Fboom", r.Item2);
-        });
-
-    [Fact]
-    public Task Result_Switch() => Arrange(() => new List<string>())
-        .Act(log =>
-        {
-            Result<int, string>.Success(5).Switch(s => log.Add($"S{s}"), f => log.Add($"F{f}"));
-            Result<int, string>.Failure("boom").Switch(s => log.Add($"S{s}"), f => log.Add($"F{f}"));
-            return log;
-        })
-        .Assert(log => Assert.Equal(new[] { "S5", "Fboom" }, log));
-
-    [Fact]
-    public Task Result_AccessingWrongValue_Throws() => Arrange(() => (Result<int, string>.Success(5), Result<int, string>.Failure("boom")))
-        .Act(x => x)
-        .Assert(r =>
-        {
-            Assert.Throws<InvalidOperationException>(() => r.Item1.FailureValue);
-            Assert.Throws<InvalidOperationException>(() => r.Item2.SuccessValue);
-        });
-
-    [Fact]
-    public Task ToSuccess_And_ToFailure_StartChains() => Arrange(() => 1)
-        .Act(x => (x.ToSuccess<int, string>(), "boom".ToFailure<int, string>()))
-        .Assert(r =>
-        {
-            Assert.Equal(1, r.Item1.SuccessValue);
-            Assert.Equal("boom", r.Item2.FailureValue);
-        });
-
-    [Fact]
-    public Task Then_ChainsAsyncJobs() => Arrange(() => 1)
-        .Act(x => StartWith(x)
-            .Then(v => Task.FromResult(Result<int, string>.Success(v + 1)))
-            .Then(v => Task.FromResult(Result<int, string>.Success(v * 10))))
-        .Assert(r => Assert.Equal(20, r.SuccessValue));
-
-    [Fact]
-    public Task Then_ChainsMixedSyncAndAsyncJobs() => Arrange(() => 1)
-        .Act(x => x.ToSuccess<int, string>()
-            .Then(v => Result<int, string>.Success(v + 1))
-            .Then(v => Task.FromResult(Result<int, string>.Success(v * 10)))
-            .Then(v => Result<int, string>.Success(v + 2)))
-        .Assert(r => Assert.Equal(22, r.SuccessValue));
-
-    [Fact]
-    public Task Then_ShortCircuitsOnFailure() => Arrange(() => new List<string>())
-        .Act(async log =>
-        {
-            var result = await StartWithFailure("boom")
-                .Then(v => { log.Add("invoked"); return Task.FromResult(Result<int, string>.Success(v)); });
-            return (result, log);
-        })
-        .Assert(r =>
-        {
-            Assert.Equal("boom", r.result.FailureValue);
-            Assert.Empty(r.log);
-        });
-
-    [Fact]
-    public Task Then_OnFailure_TidiesUpAndCanMutateTheFailure() => Arrange(() => new List<string>())
-        .Act(async log =>
-        {
-            var result = await StartWith(1)
-                .Then(
-                    v => Task.FromResult(Result<int, string>.Failure("boom")),
-                    (s, f) => { log.Add($"cleanup:{s}"); return Task.FromResult(Result<int, string>.Failure($"{f}!")); });
-            return (result, log);
-        })
-        .Assert(r =>
-        {
-            Assert.Equal("boom!", r.result.FailureValue);
-            Assert.Equal(new[] { "cleanup:1" }, r.log);
-        });
-
-    [Fact]
-    public Task Then_OnFailure_CannotTurnAFailureIntoASuccess() => Arrange(() => 1)
-        .Act(x => StartWith(x)
-            .Then(
-                v => Task.FromResult(Result<int, string>.Failure("boom")),
-                (s, f) => Task.FromResult(Result<int, string>.Success(99))))
-        .Assert(r => Assert.Equal("boom", r.FailureValue));
-
-    [Fact]
-    public Task Then_OnFailure_IsNotInvokedOnSuccess() => Arrange(() => new List<string>())
-        .Act(async log =>
-        {
-            var result = await StartWith(1)
-                .Then(
-                    v => Task.FromResult(Result<int, string>.Success(v + 1)),
-                    (s, f) => { log.Add("cleanup"); return Task.FromResult(Result<int, string>.Failure(f)); });
-            return (result, log);
-        })
-        .Assert(r =>
-        {
-            Assert.Equal(2, r.result.SuccessValue);
-            Assert.Empty(r.log);
-        });
-
-    [Fact]
-    public Task Then_SyncChainWithOnFailure() => Arrange(() => 1)
-        .Act(x => x.ToSuccess<int, string>()
-            .Then(
-                v => Result<int, string>.Failure("boom"),
-                (s, f) => Result<int, string>.Failure($"{f}:{s}")))
-        .Assert(r => Assert.Equal("boom:1", r.FailureValue));
-
-    [Fact]
-    public Task IfThen_InvokesNextJobWhenConditionIsTrue() => Arrange(() => 2)
-        .Act(x => StartWith(x)
-            .IfThen(v => v % 2 == 0, v => Task.FromResult(Result<int, string>.Success(v * 10))))
-        .Assert(r => Assert.Equal(20, r.SuccessValue));
-
-    [Fact]
-    public Task IfThen_SkipsNextJobWhenConditionIsFalse() => Arrange(() => 3)
-        .Act(x => StartWith(x)
-            .IfThen(v => v % 2 == 0, v => Task.FromResult(Result<int, string>.Success(v * 10))))
-        .Assert(r => Assert.Equal(3, r.SuccessValue));
-
-    [Fact]
-    public Task IfThen_ShortCircuitsOnFailure() => Arrange(() => new List<string>())
-        .Act(async log =>
-        {
-            var result = await StartWithFailure("boom")
-                .IfThen(v => true, v => { log.Add("invoked"); return Task.FromResult(Result<int, string>.Success(v)); });
-            return (result, log);
-        })
-        .Assert(r =>
-        {
-            Assert.Equal("boom", r.result.FailureValue);
-            Assert.Empty(r.log);
-        });
-
-    [Fact]
-    public Task IfThen_SyncChain() => Arrange(() => 2)
-        .Act(x => x.ToSuccess<int, string>()
-            .IfThen(v => v % 2 == 0, v => Result<int, string>.Success(v * 10))
-            .IfThen(v => v % 2 == 1, v => Result<int, string>.Success(v + 1)))
-        .Assert(r => Assert.Equal(20, r.SuccessValue));
-
-    [Fact]
-    public Task ThenForEach_InvokesTheJobForEachItem() => Arrange(() => 0)
-        .Act(x => StartWith(x)
-            .ThenForEach(
-                v => new[] { 1, 2, 3 },
-                (v, item) => Task.FromResult(Result<int, string>.Success(v + item))))
-        .Assert(r => Assert.Equal(6, r.SuccessValue));
-
-    [Fact]
-    public Task ThenForEach_BreaksOnTheFirstFailure() => Arrange(() => new List<int>())
-        .Act(async log =>
-        {
-            var result = await StartWith(0)
-                .ThenForEach(
-                    v => new[] { 1, 2, 3 },
-                    (v, item) =>
-                    {
-                        log.Add(item);
-                        return Task.FromResult(item == 2
-                            ? Result<int, string>.Failure($"bad:{item}")
-                            : Result<int, string>.Success(v + item));
-                    });
-            return (result, log);
-        })
-        .Assert(r =>
-        {
-            Assert.Equal("bad:2", r.result.FailureValue);
-            Assert.Equal(new[] { 1, 2 }, r.log);
-        });
-
-    [Fact]
-    public Task ThenForEach_OnFailure_ReceivesTheOriginalSuccess() => Arrange(() => 0)
-        .Act(x => StartWith(x)
-            .ThenForEach(
-                v => new[] { 1, 2, 3 },
-                (v, item) => Task.FromResult(item == 2
-                    ? Result<int, string>.Failure("bad")
-                    : Result<int, string>.Success(v + item)),
-                (s, f) => Task.FromResult(Result<int, string>.Failure($"cleanup:{s}:{f}"))))
-        .Assert(r => Assert.Equal("cleanup:0:bad", r.FailureValue));
-
-    [Fact]
-    public Task ToResult_ConvertsTheSuccessValue() => Arrange(() => 1)
-        .Act(x => StartWith(x)
-            .Then(v => Task.FromResult(Result<int, string>.Success(v + 1)))
-            .ToResult(v => $"value:{v}"))
-        .Assert(r => Assert.Equal("value:2", r.SuccessValue));
-
-    [Fact]
-    public Task ToResult_CascadesTheFailure() => Arrange(() => "boom")
-        .Act(x => StartWithFailure(x).ToResult(v => $"value:{v}"))
-        .Assert(r => Assert.Equal("boom", r.FailureValue));
-
-    [Fact]
-    public Task ToResult_SyncChain() => Arrange(() => 1)
-        .Act(x => x.ToSuccess<int, string>().ToResult(v => $"value:{v}"))
-        .Assert(r => Assert.Equal("value:1", r.SuccessValue));
-
-    [Fact]
-    public Task ThenWaitForAll_ReturnsTheOriginalSuccessWhenAllJobsSucceed() => Arrange(() => 1)
-        .Act(x => StartWith(x)
-            .ThenWaitForAll(
-                v => Task.FromResult(Result<int, string>.Success(v + 1)),
-                v => Task.FromResult(Result<int, string>.Success(v + 2))))
-        .Assert(r => Assert.Equal(1, r.SuccessValue));
-
-    [Fact]
-    public Task ThenWaitForAll_ReturnsTheFirstFailure() => Arrange(() => 1)
-        .Act(x => StartWith(x)
-            .ThenWaitForAll(
-                v => Task.FromResult(Result<int, string>.Success(v + 1)),
-                v => Task.FromResult(Result<int, string>.Failure("boom")),
-                v => Task.FromResult(Result<int, string>.Failure("late"))))
-        .Assert(r => Assert.Equal("boom", r.FailureValue));
-
-    [Fact]
-    public Task ThenWaitForAll_UsesTheResultMergingStrategy() => Arrange(() => 1)
-        .Act(x => StartWith(x)
-            .ThenWaitForAll(
-                (original, results) => Result<int, string>.Success(original + results.Sum(r => r.SuccessValue)),
-                v => Task.FromResult(Result<int, string>.Success(v + 1)),
-                v => Task.FromResult(Result<int, string>.Success(v + 2))))
-        .Assert(r => Assert.Equal(6, r.SuccessValue));
-
-    [Fact]
-    public Task ThenWaitForAll_PassesThroughWhenNoJobsAreProvided() => Arrange(() => 1)
-        .Act(x => StartWith(x).ThenWaitForAll())
-        .Assert(r => Assert.Equal(1, r.SuccessValue));
-
-    [Fact]
-    public Task ThenWaitForFirst_ReturnsTheFirstCompletedResult() => Arrange(() => 1)
-        .Act(x => StartWith(x)
-            .ThenWaitForFirst(
-                v => Task.FromResult(Result<int, string>.Success(v + 1)),
-                async v => { await Task.Delay(5000); return Result<int, string>.Success(v + 2); }))
-        .Assert(r => Assert.Equal(2, r.SuccessValue));
-
-    [Fact]
-    public Task ThenWaitForFirst_ShortCircuitsOnFailure() => Arrange(() => new List<string>())
-        .Act(async log =>
-        {
-            var result = await StartWithFailure("boom")
-                .ThenWaitForFirst(v => { log.Add("invoked"); return Task.FromResult(Result<int, string>.Success(v)); });
-            return (result, log);
-        })
-        .Assert(r =>
-        {
-            Assert.Equal("boom", r.result.FailureValue);
-            Assert.Empty(r.log);
-        });
-
-    [Fact]
-    public Task ThenWaitForFirst_ReturnsWinnerEvenWhenALaterJobFaults() => Arrange(() => 1)
-        .Act(x => StartWith(x)
-            .ThenWaitForFirst(
-                v => Task.FromResult(Result<int, string>.Success(v + 1)),
-                async v => { await Task.Delay(50); throw new InvalidOperationException("late boom"); }))
-        .Assert(r => Assert.Equal(2, r.SuccessValue));
-
-    [Fact]
-    public async Task ThenWaitForFirst_ObservesLoserFaultEvenWhenWinnerFaults()
+    public void Result_IsEitherASuccessOrAFailure()
     {
-        // The winning job faults immediately, so awaiting it throws; a losing job faults shortly after.
-        // ThenWaitForFirst wires the loser-observation continuation before awaiting the winner, so the
-        // loser fault is observed rather than escaping as an UnobservedTaskException. Assert that
-        // directly: capture the process-wide event (filtered to the loser's message so parallel tests
-        // cannot pollute it), then force any would-be-unobserved task through finalization. If the fault
-        // were left unobserved, its TaskExceptionHolder finalizer would raise the event during collection.
-        var loserUnobserved = new List<Exception>();
-        void OnUnobserved(object? _, UnobservedTaskExceptionEventArgs e)
+        Result<int, string> success = 5, failure = "boom";
+
+        Assert.Equal((true, false, 5), (success.IsSuccess, success.IsFailure, success.SuccessValue));
+        Assert.Throws<InvalidOperationException>(() => success.FailureValue);
+        Assert.Equal((false, true, "boom"), (failure.IsSuccess, failure.IsFailure, failure.FailureValue));
+        Assert.Throws<InvalidOperationException>(() => failure.SuccessValue);
+        Assert.Equal(success, 5.ToSuccess<int, string>());
+        Assert.Equal(failure, "boom".ToFailure<int, string>());
+    }
+
+    [Fact]
+    public void MatchAndSwitch_RunTheFunctionForTheState()
+    {
+        Assert.Equal("S5", Success(5).Match(s => $"S{s}", _ => NotExpected<string>()));
+        Assert.Equal("Fboom", Failure("boom").Match(_ => NotExpected<string>(), f => $"F{f}"));
+
+        var log = new List<string>();
+        Success(5).Switch(s => log.Add($"S{s}"), f => log.Add($"F{f}"));
+        Failure("boom").Switch(s => log.Add($"S{s}"), f => log.Add($"F{f}"));
+        Assert.Equal(["S5", "Fboom"], log);
+    }
+
+    // Every overload that runs a job and passes on its result. The jobs do not use the token.
+    private static readonly Case<Func<Result<int, string>, Func<int, Result<int, string>>, Task<Result<int, string>>>>[] Links =
+    [
+        new((source, job) => Async(source.Then(job))),
+        new((source, job) => Async(source.Then(job, (_, f) => f))),
+        new((source, job) => source.Then(v => Async(job(v)))),
+        new((source, job) => source.Then(v => Async(job(v)), (_, f) => Async(f))),
+        new((source, job) => Async(source).Then(job)),
+        new((source, job) => Async(source).Then(job, (_, f) => f)),
+        new((source, job) => Async(source).Then(v => Async(job(v)))),
+        new((source, job) => Async(source).Then(v => Async(job(v)), (_, f) => Async(f))),
+        new((source, job) => Async(source).Then((v, _) => Async(job(v)), default)),
+        new((source, job) => Async(source).Then((v, _) => Async(job(v)), (_, f, _) => Async(f), default)),
+        new((source, job) => Async(source.IfThen(_ => true, job))),
+        new((source, job) => Async(source).IfThen(_ => true, v => Async(job(v)))),
+        new((source, job) => Async(source).IfThen((_, _) => true, (v, _) => Async(job(v)), default)),
+        new((source, job) => Async(source).ThenForEach(_ => new[] { "item" }, (v, _) => Async(job(v)))),
+        new((source, job) => Async(source).ThenForEach(_ => new[] { "item" }, (v, _, _) => Async(job(v)), default)),
+        new((source, job) => Async(source).ThenWaitForAll((_, results) => results.Single(), v => Async(job(v)))),
+        new((source, job) => Async(source).ThenWaitForAll((_, _, results) => results.Single(), default, true, (v, _) => Async(job(v)))),
+        new((source, job) => Async(source).ThenWaitForFirst(v => Async(job(v)))),
+        new((source, job) => Async(source).ThenWaitForFirst(default, true, (v, _) => Async(job(v)))),
+    ];
+
+    [Fact]
+    public Task AJob_GetsTheValueAndPassesOnItsResult() => Assert.AllAsync(Links, async link =>
+    {
+        Assert.Equal(Success(20), await link.Value(Success(2), v => v * 10));
+        Assert.Equal(Failure("2!"), await link.Value(Success(2), v => $"{v}!"));
+    });
+
+    [Fact]
+    public async Task AFailure_SkipsTheRestOfTheChain()
+    {
+        await Assert.AllAsync(Links, async link =>
+            Assert.Equal(Failure("boom"), await link.Value(Failure("boom"), _ => NotExpected<Result<int, string>>())));
+
+        var boom = Failure("boom");
+        Assert.Equal(boom, await Async(boom).ThenWaitForAll(_ => NotExpected<Task<Result<int, string>>>()));
+        Assert.Equal(boom, await Async(boom).ThenWaitForAll(default, true, (_, _) => NotExpected<Task<Result<int, string>>>()));
+        Assert.Equal(boom, boom.ToResult(_ => NotExpected<int>()));
+        Assert.Equal(boom, await Async(boom).ToResult(_ => NotExpected<int>()));
+        Assert.Equal(boom, await Async(boom).ToResult(_ => NotExpected<int>(), default));
+    }
+
+    [Fact]
+    public async Task ToResult_ConvertsTheValue()
+    {
+        var converted = Result<string, string>.Success("value 1");
+        Assert.Equal(converted, Success(1).ToResult(v => $"value {v}"));
+        Assert.Equal(converted, await Async(Success(1)).ToResult(v => $"value {v}"));
+        Assert.Equal(converted, await Async(Success(1)).ToResult(v => $"value {v}", default));
+    }
+
+    // Every overload with an onFailure, on the value 1.
+    private static readonly Case<Func<Func<int, Result<int, string>>, Func<int, string, Result<int, string>>, Task<Result<int, string>>>>[] LinksWithOnFailure =
+    [
+        new((job, onFailure) => Async(Success(1).Then(job, onFailure))),
+        new((job, onFailure) => Success(1).Then(v => Async(job(v)), (s, f) => Async(onFailure(s, f)))),
+        new((job, onFailure) => Async(Success(1)).Then(job, onFailure)),
+        new((job, onFailure) => Async(Success(1)).Then(v => Async(job(v)), (s, f) => Async(onFailure(s, f)))),
+        new((job, onFailure) => Async(Success(1)).Then((v, _) => Async(job(v)), (s, f, _) => Async(onFailure(s, f)), default)),
+        new((job, onFailure) => Async(Success(1).IfThen(_ => true, job, onFailure))),
+        new((job, onFailure) => Async(Success(1)).IfThen(_ => true, v => Async(job(v)), (s, f) => Async(onFailure(s, f)))),
+        new((job, onFailure) => Async(Success(1)).IfThen((_, _) => true, (v, _) => Async(job(v)), default, onFailure: (s, f, _) => Async(onFailure(s, f)))),
+        new((job, onFailure) => Async(Success(1)).ThenForEach(_ => new[] { "item" }, (v, _) => Async(job(v)), (s, f) => Async(onFailure(s, f)))),
+        new((job, onFailure) => Async(Success(1)).ThenForEach(_ => new[] { "item" }, (v, _, _) => Async(job(v)), default, onFailure: (s, f, _) => Async(onFailure(s, f)))),
+    ];
+
+    [Fact]
+    public Task OnFailure_CanChangeTheFailureButNotTurnItIntoASuccess() => Assert.AllAsync(LinksWithOnFailure, async link =>
+    {
+        Assert.Equal(Failure("boom after 1"), await link.Value(_ => "boom", (value, failure) => $"{failure} after {value}"));
+        Assert.Equal(Failure("boom"), await link.Value(_ => "boom", (_, _) => 99));
+        Assert.Equal(Success(2), await link.Value(v => v + 1, (_, _) => NotExpected<Result<int, string>>()));
+    });
+
+    [Fact]
+    public async Task IfThen_PassesOnTheValueIfTheConditionIsFalse()
+    {
+        Assert.Equal(Success(3), Success(3).IfThen(v => v != 3, _ => NotExpected<Result<int, string>>()));
+        Assert.Equal(Success(3), await Async(Success(3)).IfThen(v => v != 3, _ => NotExpected<Task<Result<int, string>>>()));
+        Assert.Equal(Success(3), await Async(Success(3)).IfThen((v, _) => v != 3, (_, _) => NotExpected<Task<Result<int, string>>>(), default));
+    }
+
+    [Fact]
+    public async Task ThenForEach_PassesEachResultToTheNextItemUntilOneFails()
+    {
+        Assert.Equal(Success(123), await Async(Success(0)).ThenForEach(_ => new[] { 1, 2, 3 }, (v, item) => Async(v * 10 + item)));
+
+        var log = new List<string>();
+        var result = await Async(Success(0)).ThenForEach(
+            _ => new[] { 1, 2, 3 },
+            (v, item) => { log.Add($"{v}+{item}"); return Async(item == 2 ? "boom" : v + item); },
+            (original, failure) => Async($"{failure} after {original}"));
+        Assert.Equal(["0+1", "1+2"], log);
+        Assert.Equal(Failure("boom after 0"), result);
+    }
+
+    [Fact]
+    public async Task ThenWaitForAll_WithoutAStrategy_ReturnsTheFirstFailureOrTheOriginalValue()
+    {
+        Assert.Equal(Success(1), await Async(Success(1)).ThenWaitForAll(_ => Async(2), _ => Async(3)));
+        Assert.Equal(Success(1), await Async(Success(1)).ThenWaitForAll(default, true, (_, _) => Async(2), (_, _) => Async(3)));
+        Assert.Equal(Failure("a"), await Async(Success(1)).ThenWaitForAll(_ => Async(2), _ => Async("a"), _ => Async("b")));
+        Assert.Equal(Failure("a"), await Async(Success(1)).ThenWaitForAll(default, true, (_, _) => Async(2), (_, _) => Async("a"), (_, _) => Async("b")));
+    }
+
+    [Fact]
+    public async Task ThenWaitForAll_GivesTheStrategyTheValueAndAllResults() =>
+        Assert.Equal(Failure("1: 2, 3"), await Async(Success(1)).ThenWaitForAll(
+            (value, results) => $"{value}: {string.Join(", ", results.Select(r => r.SuccessValue))}",
+            v => Async(v + 1), v => Async(v + 2)));
+
+    [Fact]
+    public async Task ParallelJobs_RunAtTheSameTime()
+    {
+        // The first job only ends after the second one has started.
+        static Func<int, Task<Result<int, string>>>[] NewJobs()
         {
-            if (e.Exception is { } agg && agg.Flatten().InnerExceptions.Any(x => x.Message == "loser boom"))
-            {
-                lock (loserUnobserved) loserUnobserved.Add(agg);
-                e.SetObserved();
-            }
+            var started = new TaskCompletionSource();
+            return [async v => { await started.Task; return v; }, v => { started.SetResult(); return Async(v); }];
         }
 
-        TaskScheduler.UnobservedTaskException += OnUnobserved;
-        try
+        Assert.Equal(Success(1), await Async(Success(1)).ThenWaitForAll(NewJobs()).WaitAsync(Timeout));
+        Assert.Equal(Success(1), await Async(Success(1)).ThenWaitForFirst(NewJobs()).WaitAsync(Timeout));
+    }
+
+    [Fact]
+    public async Task ParallelJobs_CanBeNone()
+    {
+        Assert.Equal(Success(1), await Async(Success(1)).ThenWaitForAll());
+        Assert.Equal(Success(1), await Async(Success(1)).ThenWaitForAll((_, _) => NotExpected<Result<int, string>>()));
+        Assert.Equal(Success(1), await Async(Success(1)).ThenWaitForAll(CancellationToken.None));
+        Assert.Equal(Success(1), await Async(Success(1)).ThenWaitForFirst());
+        Assert.Equal(Success(1), await Async(Success(1)).ThenWaitForFirst(CancellationToken.None));
+    }
+
+    // Every overload with a token, and how many functions get it. A job that fails lets onFailure run, too.
+    private delegate Task<Result<int, string>> LinkWithToken(Task<Result<int, string>> source, Action<CancellationToken> seen, CancellationToken ct, bool throws);
+
+    private static readonly (int Functions, Case<LinkWithToken> Link)[] LinksWithToken =
+    [
+        (1, new((source, seen, ct, throws) => source.Then(Job(seen), ct, throws))),
+        (2, new((source, seen, ct, throws) => source.Then(FailingJob(seen), OnFailure(seen), ct, throws))),
+        (2, new((source, seen, ct, throws) => source.IfThen((_, token) => { seen(token); return true; }, Job(seen), ct, throws))),
+        (2, new((source, seen, ct, throws) => source.IfThen((_, _) => true, FailingJob(seen), ct, throws, OnFailure(seen)))),
+        (3, new((source, seen, ct, throws) => source.ThenForEach(_ => new[] { 1, 2, 3 }, (v, _, token) => Job(seen)(v, token), ct, throws))),
+        (2, new((source, seen, ct, throws) => source.ThenForEach(_ => new[] { 1, 2, 3 }, (v, _, token) => FailingJob(seen)(v, token), ct, throws, OnFailure(seen)))),
+        (0, new((source, seen, ct, throws) => source.ToResult(v => v, ct, throws))),
+        (2, new((source, seen, ct, throws) => source.ThenWaitForAll(ct, throws, Job(seen), Job(seen)))),
+        (3, new((source, seen, ct, throws) => source.ThenWaitForAll((v, token, _) => { seen(token); return v; }, ct, throws, Job(seen), Job(seen)))),
+        (2, new((source, seen, ct, throws) => source.ThenWaitForFirst(ct, throws, Job(seen), Job(seen)))),
+    ];
+
+    private static Func<int, CancellationToken, Task<Result<int, string>>> Job(Action<CancellationToken> seen) =>
+        (v, token) => { seen(token); return Async(v); };
+    private static Func<int, CancellationToken, Task<Result<int, string>>> FailingJob(Action<CancellationToken> seen) =>
+        (_, token) => { seen(token); return Async("boom"); };
+    private static Func<int, string, CancellationToken, Task<Result<int, string>>> OnFailure(Action<CancellationToken> seen) =>
+        (_, failure, token) => { seen(token); return Async(failure); };
+
+    [Fact]
+    public Task CancelledToken_SkipsTheRestOfTheChain() => Assert.AllAsync(LinksWithToken, async test =>
+    {
+        var cancelled = new CancellationToken(true);
+        static void NotExpected(CancellationToken _) => NotExpected<int>();
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() => test.Link.Value(Async(1), NotExpected, cancelled, true));
+        // A failure before is more important.
+        Assert.Equal(Failure("boom"), await test.Link.Value(Async("boom"), NotExpected, cancelled, true));
+    });
+
+    [Fact]
+    public Task CancelledToken_WithoutThrowing_IsLeftToTheFunctions() => Assert.AllAsync(LinksWithToken, async test =>
+    {
+        var seen = new List<CancellationToken>();
+        await test.Link.Value(Async(1), seen.Add, new CancellationToken(true), false);
+        Assert.Equal(test.Functions, seen.Count(token => token.IsCancellationRequested));
+    });
+
+    [Fact]
+    public async Task ThenForEach_StopsBetweenTwoItemsWhenCancelled()
+    {
+        using var cts = new CancellationTokenSource();
+        var items = new List<int>();
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() => Async(0).ThenForEach(
+            _ => new[] { 1, 2, 3 }, (v, item, _) => { items.Add(item); cts.Cancel(); return Async(v); }, cts.Token));
+        Assert.Equal([1], items);
+    }
+
+    [Fact]
+    public async Task ThenWaitForFirst_ReturnsTheFirstResultAndCancelsTheOtherJobs()
+    {
+        var cancelled = new TaskCompletionSource();
+        async Task<Result<int, string>> UntilCancelled(int v, CancellationToken token)
         {
-            var loserFaulted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            try { await Task.Delay(System.Threading.Timeout.Infinite, token); }
+            finally { _ = token.WaitHandle; cancelled.SetResult(); }   // Throws if the source of the token has already been disposed.
+            return v;
+        }
 
-            var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-                StartWith(1).ThenWaitForFirst(
-                    v => Task.FromException<Result<int, string>>(new InvalidOperationException("winner boom")),
-                    async v =>
-                    {
-                        try { await Task.Delay(50); throw new InvalidOperationException("loser boom"); }
-                        finally { loserFaulted.TrySetResult(); }
-                    }));
+        Assert.Equal(Success(2), await Async(1).ThenWaitForFirst(default, true, UntilCancelled, (v, _) => Async(v + 1)).WaitAsync(Timeout));
+        await cancelled.Task.WaitAsync(Timeout);
 
-            Assert.Equal("winner boom", ex.Message);
-            await loserFaulted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        // Without a token, the others just go on.
+        Assert.Equal(Success(2), await Async(1).ThenWaitForFirst(_ => new TaskCompletionSource<Result<int, string>>().Task, v => Async(v + 1)).WaitAsync(Timeout));
+    }
 
-            for (var i = 0; i < 5; i++)
+    [Fact]
+    public async Task ThenWaitForFirst_PassesOnACancellationToTheJobs()
+    {
+        using var cts = new CancellationTokenSource();
+        var result = Async(1).ThenWaitForFirst(cts.Token, true, async (v, token) => { await Task.Delay(System.Threading.Timeout.Infinite, token); return v; });
+
+        cts.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => result.WaitAsync(Timeout));
+    }
+
+    [Fact]
+    public async Task ThenWaitForFirst_AJobThatDoesNotStart_CancelsTheOnesBeforeIt()
+    {
+        CancellationToken seen = default;
+        await Assert.ThrowsAsync<TimeoutException>(() => Async(1).ThenWaitForFirst(default, true,
+            (v, token) => { seen = token; return new TaskCompletionSource<Result<int, string>>().Task; },
+            (_, _) => throw new TimeoutException()));
+        Assert.True(seen.IsCancellationRequested);
+    }
+
+    [Fact]
+    public async Task ThenWaitForFirst_ObservesTheFailuresOfTheOtherJobs()
+    {
+        // The first job fails, too. That must not keep the others from being observed.
+        await AssertObserved(fail => Async(1).ThenWaitForFirst(_ => Fail("first"), _ => fail()));
+        await AssertObserved(fail => Async(1).ThenWaitForFirst(default, true, (_, _) => Fail("first"), (_, _) => fail()));
+        await AssertObserved(fail => Async(1).ThenWaitForFirst(default, true, (_, _) => fail(), (_, _) => throw new TimeoutException()));
+
+        static Task<Result<int, string>> Fail(string message) => Task.FromException<Result<int, string>>(new InvalidOperationException(message));
+
+        static async Task AssertObserved(Func<Func<Task<Result<int, string>>>, Task> chain)
+        {
+            // Filtered by its message, because the event also reports the tasks of other tests.
+            var message = Guid.NewGuid().ToString();
+            var unobserved = 0;
+            void OnUnobserved(object? sender, UnobservedTaskExceptionEventArgs e)
             {
-                await Task.Delay(50);
+                if (e.Exception.ToString().Contains(message)) Interlocked.Increment(ref unobserved);
+            }
+
+            TaskScheduler.UnobservedTaskException += OnUnobserved;
+            try
+            {
+                await Run(chain, message);
                 GC.Collect();
                 GC.WaitForPendingFinalizers();
+                Assert.Equal(0, unobserved);
             }
-            GC.Collect();
-
-            Assert.Empty(loserUnobserved);
+            finally
+            {
+                TaskScheduler.UnobservedTaskException -= OnUnobserved;
+            }
         }
-        finally
+
+        // Separate, so that nothing keeps the failed task alive.
+        static async Task Run(Func<Func<Task<Result<int, string>>>, Task> chain, string message)
         {
-            TaskScheduler.UnobservedTaskException -= OnUnobserved;
+            var gate = new TaskCompletionSource();
+            async Task<Result<int, string>> FailLater() { await gate.Task; throw new InvalidOperationException(message); }
+
+            await Assert.ThrowsAnyAsync<Exception>(() => chain(FailLater));
+            gate.SetResult();   // Runs the rest of the job, and what observes it, right here.
         }
-    }
-
-    [Fact]
-    public async Task Then_WithCancellation_ThrowsWhenAlreadyCancelled()
-    {
-        using var cts = new CancellationTokenSource();
-        cts.Cancel();
-
-        await Assert.ThrowsAsync<OperationCanceledException>(() =>
-            StartWith(1).Then((v, ct) => Task.FromResult(Result<int, string>.Success(v + 1)), cts.Token));
-    }
-
-    [Fact]
-    public async Task Then_WithCancellation_AFailureWinsOverCancellation()
-    {
-        using var cts = new CancellationTokenSource();
-        cts.Cancel();
-
-        var result = await StartWithFailure("boom")
-            .Then((v, ct) => Task.FromResult(Result<int, string>.Success(v + 1)), cts.Token);
-
-        Assert.Equal("boom", result.FailureValue);
-    }
-
-    [Fact]
-    public async Task Then_WithCancellation_PassesTheTokenToTheNextJob()
-    {
-        using var cts = new CancellationTokenSource();
-
-        var result = await StartWith(1)
-            .Then((v, ct) => Task.FromResult(Result<int, string>.Success(ct == cts.Token ? v + 1 : v)), cts.Token);
-
-        Assert.Equal(2, result.SuccessValue);
-    }
-
-    [Fact]
-    public async Task Then_WithCancellation_CanCancelGracefully()
-    {
-        using var cts = new CancellationTokenSource();
-        cts.Cancel();
-
-        var result = await StartWith(1)
-            .Then(
-                (v, ct) => Task.FromResult(Result<int, string>.Success(ct.IsCancellationRequested ? v + 100 : v)),
-                cts.Token, throwOnCancellation: false);
-
-        Assert.Equal(101, result.SuccessValue);
-    }
-
-    [Fact]
-    public async Task Then_WithCancellation_OnFailure_TidiesUpAndCanMutateTheFailure()
-    {
-        var result = await StartWith(1)
-            .Then(
-                (v, ct) => Task.FromResult(Result<int, string>.Failure("boom")),
-                (s, f, ct) => Task.FromResult(Result<int, string>.Failure($"{f}:{s}")),
-                CancellationToken.None);
-
-        Assert.Equal("boom:1", result.FailureValue);
-    }
-
-    [Fact]
-    public async Task IfThen_WithCancellation_InvokesNextJobWhenConditionIsTrue()
-    {
-        var result = await StartWith(2)
-            .IfThen((v, ct) => v % 2 == 0, (v, ct) => Task.FromResult(Result<int, string>.Success(v * 10)), CancellationToken.None);
-
-        Assert.Equal(20, result.SuccessValue);
-    }
-
-    [Fact]
-    public async Task ThenForEach_WithCancellation_ThrowsBetweenIterations()
-    {
-        using var cts = new CancellationTokenSource();
-
-        await Assert.ThrowsAsync<OperationCanceledException>(() =>
-            StartWith(0).ThenForEach(
-                v => new[] { 1, 2, 3 },
-                (v, item, ct) =>
-                {
-                    cts.Cancel();
-                    return Task.FromResult(Result<int, string>.Success(v + item));
-                },
-                cts.Token));
-    }
-
-    [Fact]
-    public async Task ToResult_WithCancellation_ThrowsWhenAlreadyCancelled()
-    {
-        using var cts = new CancellationTokenSource();
-        cts.Cancel();
-
-        await Assert.ThrowsAsync<OperationCanceledException>(() =>
-            StartWith(1).ToResult(v => $"value:{v}", cts.Token));
-    }
-
-    [Fact]
-    public async Task ThenWaitForAll_WithCancellation_PassesTheTokenToAllJobs()
-    {
-        using var cts = new CancellationTokenSource();
-
-        var result = await StartWith(1)
-            .ThenWaitForAll(
-                cts.Token, true,
-                (v, ct) => Task.FromResult(Result<int, string>.Success(ct == cts.Token ? v : -1)),
-                (v, ct) => Task.FromResult(Result<int, string>.Success(ct == cts.Token ? v : -1)));
-
-        Assert.Equal(1, result.SuccessValue);
-    }
-
-    [Fact]
-    public async Task ThenWaitForFirst_WithCancellation_CancelsTheRemainingJobs()
-    {
-        var remainingJobCancelled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        var result = await StartWith(1)
-            .ThenWaitForFirst(
-                CancellationToken.None, true,
-                (v, ct) => Task.FromResult(Result<int, string>.Success(v + 1)),
-                async (v, ct) =>
-                {
-                    try { await Task.Delay(Timeout.Infinite, ct); }
-                    catch (OperationCanceledException) { remainingJobCancelled.SetResult(true); }
-                    return Result<int, string>.Success(v + 2);
-                });
-
-        Assert.Equal(2, result.SuccessValue);
-        Assert.True(await remainingJobCancelled.Task.WaitAsync(TimeSpan.FromSeconds(10)));
     }
 }

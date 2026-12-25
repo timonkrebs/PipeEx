@@ -2,8 +2,6 @@ using System.Threading.Tasks.Sources;
 using PipeEx;
 using PipeEx.StructuredConcurrency;
 
-// Outside the PipeEx namespace on purpose, like the code that uses the packages
-// (see StructuredConcurrencyOverloadResolutionTests).
 namespace Consumer.Tests;
 
 // A stage must not start before the one before it has finished, and it must not be left running, or its
@@ -12,133 +10,46 @@ namespace Consumer.Tests;
 public class StructuredConcurrencyAwaitedStagesTests : StructuredConcurrencyTestBase
 {
     // One stage for each kind of function. All of them ignore their value.
-    private static Task[] NextStages(StructuredTask<int> pipe, Action started) =>
+    private static Case<Task>[] NextStages(StructuredTask<int> pipe, Action started) =>
     [
-        pipe.I(_ => { started(); return 0; }),
-        pipe.I(_ => { started(); return Task.CompletedTask; }),
-        pipe.I(_ => { started(); return Task.FromResult(0); }),
-        pipe.I(async _ => { started(); await Task.Yield(); return 0; }),
-        pipe.I(_ => { started(); return Pipe(Task.FromResult(0)); }),
+        new(pipe.I(_ => { started(); return 0; })),
+        new(pipe.I(_ => { started(); return Task.CompletedTask; })),
+        new(pipe.I(_ => { started(); return Task.FromResult(0); })),
+        new(pipe.I(async _ => { started(); await Task.Yield(); return 0; })),
+        new(pipe.I(_ => { started(); return Pipe(Task.FromResult(0)); })),
     ];
 
     // The same for the type that Let returns. The declared type matters: without the I members, these calls
     // would compile, but use the I of PipeEx.
-    private static Task[] NextStages(StructuredDeferredTask<int, int> chain, Action started) =>
+    private static Case<Task>[] NextStages(StructuredDeferredTask<int, int> chain, Action started) =>
     [
-        chain.I(_ => { started(); return 0; }),
-        chain.I(_ => { started(); return Task.CompletedTask; }),
-        chain.I(_ => { started(); return Task.FromResult(0); }),
-        chain.I(async _ => { started(); await Task.Yield(); return 0; }),
-        chain.I(_ => { started(); return Pipe(Task.FromResult(0)); }),
+        new(chain.I(_ => { started(); return 0; })),
+        new(chain.I(_ => { started(); return Task.CompletedTask; })),
+        new(chain.I(_ => { started(); return Task.FromResult(0); })),
+        new(chain.I(async _ => { started(); await Task.Yield(); return 0; })),
+        new(chain.I(_ => { started(); return Pipe(Task.FromResult(0)); })),
     ];
 
     // Stages that take the values of the Lets, too, but ignore everything.
-    private static Task[] StagesTakingLetValues(StructuredDeferredTask<int, int> chain, Action started) =>
+    private static Case<Task>[] StagesTakingLetValues(StructuredDeferredTask<int, int> chain, Action started) =>
     [
-        chain.I((_, _) => { started(); return 0; }),
-        chain.I((_, _) => { started(); return Task.CompletedTask; }),
-        chain.I((_, _) => { started(); return Task.FromResult(0); }),
-        chain.I(async (_, _) => { started(); await Task.Yield(); return 0; }),
-        chain.I((_, _) => { started(); return Pipe(Task.FromResult(0)); }),
-        chain.I((_, _, ct) => { started(); return Task.FromResult(0); }),
+        new(chain.I((_, _) => { started(); return 0; })),
+        new(chain.I((_, _) => { started(); return Task.CompletedTask; })),
+        new(chain.I((_, _) => { started(); return Task.FromResult(0); })),
+        new(chain.I(async (_, _) => { started(); await Task.Yield(); return 0; })),
+        new(chain.I((_, _) => { started(); return Pipe(Task.FromResult(0)); })),
+        new(chain.I((_, _, ct) => { started(); return Task.FromResult(0); })),
     ];
 
-    private static Task[] StagesTakingLetValues(StructuredDeferredTask<int, int, int> chain, Action started) =>
+    private static Case<Task>[] StagesTakingLetValues(StructuredDeferredTask<int, int, int> chain, Action started) =>
     [
-        chain.I((_, _, _) => { started(); return 0; }),
-        chain.I((_, _, _) => { started(); return Task.CompletedTask; }),
-        chain.I((_, _, _) => { started(); return Task.FromResult(0); }),
-        chain.I(async (_, _, _) => { started(); await Task.Yield(); return 0; }),
-        chain.I((_, _, _) => { started(); return Pipe(Task.FromResult(0)); }),
-        chain.I((_, _, _, ct) => { started(); return Task.FromResult(0); }),
+        new(chain.I((_, _, _) => { started(); return 0; })),
+        new(chain.I((_, _, _) => { started(); return Task.CompletedTask; })),
+        new(chain.I((_, _, _) => { started(); return Task.FromResult(0); })),
+        new(chain.I(async (_, _, _) => { started(); await Task.Yield(); return 0; })),
+        new(chain.I((_, _, _) => { started(); return Pipe(Task.FromResult(0)); })),
+        new(chain.I((_, _, _, ct) => { started(); return Task.FromResult(0); })),
     ];
-
-    // Everything that has to wait for the task that the pipe starts with. A task without a result has nothing to
-    // pass on. All that a function can get is the task itself, once it has ended.
-    private static Task[] FunctionsAfterATask(Task<int> task, Action started, bool cancel = false)
-    {
-        Task plainTask = task;
-        ValueTask NewValueTask() => new(task);
-        Task<int> Run() { started(); return Job(); }
-        Task Started<T>(StructuredTask<T> pipe)
-        {
-            if (cancel) pipe.CancellationTokenSource.Cancel();
-            return pipe;
-        }
-
-        return
-        [
-            Started(task.I((int _) => Run())),
-            Started(task.I((int _) => Pipe(Run()))),
-            Started(task.I((_, ct) => Run())),
-            Started(task.Let(_ => Run())),
-            Started(task.Let(_ => Pipe(Run()))),
-            Started(task.Let((_, ct) => Run())),
-            Started(plainTask.I(_ => { started(); return 5; })),
-            Started(plainTask.I(_ => (Task)Run())),
-            Started(plainTask.I(_ => new ValueTask(Run()))),
-            Started(plainTask.I(_ => Run())),
-            Started(plainTask.I(_ => Pipe(Run()))),
-            Started(plainTask.I((_, ct) => Run())),
-            Started(plainTask.Let(_ => Run())),
-            Started(plainTask.Let(_ => Pipe(Run()))),
-            Started(plainTask.Let((_, ct) => Run())),
-            Started(NewValueTask().I(_ => { started(); return 5; })),
-            Started(NewValueTask().I(_ => (Task)Run())),
-            Started(NewValueTask().I(_ => Run())),
-            Started(NewValueTask().Let(_ => Run())),
-        ];
-    }
-
-    [Theory]
-    [InlineData(TaskStatus.RanToCompletion)]
-    [InlineData(TaskStatus.Faulted)]
-    [InlineData(TaskStatus.Canceled)]
-    public async Task FunctionAfterATask_RunsOnlyOnceThatTaskHasSucceeded(TaskStatus outcome)
-    {
-        var source = NewSource();
-        var started = 0;
-        var pipes = FunctionsAfterATask(source.Task, () => Interlocked.Increment(ref started));
-
-        Assert.Equal(0, started);
-        End(source, outcome);
-        await AssertAllEnd(pipes, outcome);
-        Assert.Equal(outcome == TaskStatus.RanToCompletion ? pipes.Length : 0, started);
-    }
-
-    [Fact]
-    public async Task FunctionAfterATask_PipeCancelledInTheMeantime_DoesNotRun()
-    {
-        var source = NewSource();
-        var started = 0;
-        var pipes = FunctionsAfterATask(source.Task, () => Interlocked.Increment(ref started), cancel: true);
-
-        End(source, TaskStatus.RanToCompletion);
-        await AssertAllEnd(pipes, TaskStatus.Canceled);
-        Assert.Equal(0, started);
-    }
-
-    [Fact]
-    public async Task FunctionAfterATaskWithoutAResult_PassesOnItsOwnResult()
-    {
-        var task = Task.CompletedTask;
-        var valueTask = default(ValueTask);
-        StructuredTask<int>[] stages =
-        [
-            task.I(_ => 21),
-            task.I(_ => Task.FromResult(21)),
-            task.I(async _ => { await Task.Yield(); return 21; }),
-            task.I(_ => Pipe(Task.FromResult(21))),
-            task.I((_, ct) => Task.FromResult(21)),
-            valueTask.I(_ => 21),
-            valueTask.I(_ => Task.FromResult(21)),
-            valueTask.I(async _ => { await Task.Yield(); return 21; }),
-            valueTask.I(_ => Pipe(Task.FromResult(21))),
-            valueTask.I((_, ct) => Task.FromResult(21)),
-        ];
-        foreach (var stage in stages)
-            Assert.Equal(42, await stage.I(v => v * 2));
-    }
 
     [Fact]
     public async Task TasksWithoutAResult_InOneChain_RunOneAfterTheOther()
@@ -152,47 +63,31 @@ public class StructuredConcurrencyAwaitedStagesTests : StructuredConcurrencyTest
         Assert.Equal(["saved 1", "notifying", "notified", "closed"], log);
     }
 
-    [Fact]
-    public async Task I_StageIgnoringItsValue_WaitsForTheStageBefore()
+    [Theory]
+    [InlineData(TaskStatus.RanToCompletion)]
+    [InlineData(TaskStatus.Faulted)]
+    [InlineData(TaskStatus.Canceled)]
+    public async Task StageIgnoringItsValue_RunsOnlyOnceTheOneBeforeItHasSucceeded(TaskStatus outcome)
     {
-        var gate = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var source = NewSource();
         var started = 0;
         void Started() => Interlocked.Increment(ref started);
 
-        Task[] stages =
+        Case<Task>[] stages =
         [
-            .. NextStages(Pipe(gate.Task), Started),
-            .. NextStages(Pipe(gate.Task).Let(() => Job()), Started),
-            .. NextStages(gate.Task.Let(() => Job()), Started),
-            .. StagesTakingLetValues(Pipe(gate.Task).Let(() => Job()), Started),
-            .. StagesTakingLetValues(1.Let(() => gate.Task), Started),
-            .. StagesTakingLetValues(1.Let(() => Job()).Let(() => gate.Task), Started),
+            .. NextStages(Pipe(source.Task), Started),
+            .. NextStages(Pipe(source.Task).Let(() => Job()), Started),
+            .. NextStages(source.Task.Let(() => Job()), Started),
+            .. StagesTakingLetValues(Pipe(source.Task).Let(() => Job()), Started),
+            .. StagesTakingLetValues(1.Let(() => source.Task), Started),
+            .. StagesTakingLetValues(1.Let(() => Job()).Let(() => source.Task), Started),
+            new(source.Task.I(async _ => { Started(); await Task.Yield(); return 0; })),
         ];
 
         Assert.Equal(0, started);
-        gate.SetResult(5);
-        await Task.WhenAll(stages).WaitAsync(Timeout);
-        Assert.Equal(stages.Length, started);
-    }
-
-    [Fact]
-    public async Task I_StageIgnoringItsValue_PropagatesTheFailureBefore()
-    {
-        var started = 0;
-        void Started() => Interlocked.Increment(ref started);
-
-        Task[] stages =
-        [
-            .. NextStages(Pipe(FailAsync()), Started),
-            .. NextStages(Pipe(FailAsync()).Let(() => Job()), Started),
-            .. StagesTakingLetValues(Pipe(FailAsync()).Let(() => Job()), Started),
-            .. StagesTakingLetValues(1.Let(() => FailAsync()), Started),
-            .. StagesTakingLetValues(1.Let(() => Job()).Let(() => FailAsync()), Started),
-        ];
-
-        foreach (var stage in stages)
-            await Assert.ThrowsAsync<InvalidOperationException>(() => stage.WaitAsync(Timeout));
-        Assert.Equal(0, started);
+        End(source, outcome);
+        await AssertAllEnd(stages, outcome);
+        Assert.Equal(outcome == TaskStatus.RanToCompletion ? stages.Length : 0, started);
     }
 
     [Fact]
@@ -208,22 +103,6 @@ public class StructuredConcurrencyAwaitedStagesTests : StructuredConcurrencyTest
         var chain = 5.Let(() => Job());
         Assert.Equal("5", await chain.I(v => Describe(v)));
         Assert.Equal("5", await chain.I(v => DescribeAsync(v)));
-    }
-
-    [Fact]
-    public async Task I_AsyncStageIgnoringItsValue_WaitsForTheTask()
-    {
-        var gate = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var started = false;
-
-        Task stage = gate.Task.I(async _ => { started = true; await Task.Yield(); return 0; });
-        Task afterFailure = FailAsync().I(async _ => { await Task.Yield(); return 0; });
-
-        Assert.False(started);
-        gate.SetResult(5);
-        await stage.WaitAsync(Timeout);
-        Assert.True(started);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => afterFailure.WaitAsync(Timeout));
     }
 
     [Fact]
@@ -320,33 +199,11 @@ public class StructuredConcurrencyAwaitedStagesTests : StructuredConcurrencyTest
     public async Task StageWithAPipeAsResult_EndsLikeThatPipe(TaskStatus outcome)
     {
         var source = NewSource();
-        Task[] stages = [.. StagesWithAPipeAsResult().Select(stage => stage(() => Pipe(source.Task)))];
+        Case<Task>[] stages = [.. StagesWithAPipeAsResult().Select(stage => stage.Select(Task (add) => (Task<StructuredTask<int>>)add(() => Pipe(source.Task))))];
 
-        Assert.All(stages, stage => Assert.False(stage.IsCompleted));
+        Assert.All(stages, stage => Assert.False(stage.Value.IsCompleted));
         End(source, outcome);
         await AssertAllEnd(stages, outcome);
-    }
-
-    [Fact]
-    public async Task I_TakingLetValues_PassesOnTheResultOfItsFunction()
-    {
-        var one = 1.Let(() => Task.FromResult(20));
-        var two = 1.Let(() => Task.FromResult(4)).Let(() => Task.FromResult(16));
-        StructuredTask<int>[] sums =
-        [
-            one.I((a, b) => a + b),
-            one.I((a, b) => Task.FromResult(a + b)),
-            one.I(async (a, b) => { await Task.Yield(); return a + b; }),
-            one.I((a, b) => Pipe(Task.FromResult(a + b))),
-            one.I((a, b, ct) => Task.FromResult(a + b)),
-            two.I((a, b, c) => a + b + c),
-            two.I((a, b, c) => Task.FromResult(a + b + c)),
-            two.I(async (a, b, c) => { await Task.Yield(); return a + b + c; }),
-            two.I((a, b, c) => Pipe(Task.FromResult(a + b + c))),
-            two.I((a, b, c, ct) => Task.FromResult(a + b + c)),
-        ];
-        foreach (var sum in sums)
-            Assert.Equal(42, await sum.I(v => v * 2));
     }
 
     [Fact]
@@ -362,27 +219,14 @@ public class StructuredConcurrencyAwaitedStagesTests : StructuredConcurrencyTest
             FailAsync().Let(() => Job()).Let(() => Job()).I((_, a, b) => a + b),
             ((Task)FailAsync()).Let(() => Job()).I((_, a) => a),
             new ValueTask(FailAsync()).Let(() => Job()).I((_, a) => a),
+            // These take the task itself. The next stage still has to wait for it.
+            FailAsync().Let((Task<int> _) => Job()).I((_, a) => a),
+            FailAsync().Let((Task<int> _) => Pipe(Job())).I((_, a) => a),
+            FailAsync().Let((Task<int> _, CancellationToken ct) => Job()).I((_, a) => a),
         ];
 
         foreach (var chain in chains)
             await Assert.ThrowsAsync<InvalidOperationException>(() => chain.WaitAsync(Timeout));
-    }
-
-    [Fact]
-    public async Task Let_OnATask_PassesOnItsResult()
-    {
-        var task = Task.FromResult(20);
-        StructuredTask<int>[] sums =
-        [
-            task.Let(() => Task.FromResult(22)).I((a, b) => a + b),
-            task.Let(v => Task.FromResult(v + 2)).I((a, b) => a + b),
-            task.Let(async v => { await Task.Yield(); return v + 2; }).I((a, b) => a + b),
-            task.Let(v => Pipe(Task.FromResult(v + 2))).I((a, b) => a + b),
-            task.Let((v, ct) => Task.FromResult(v + 2).WaitAsync(ct)).I((a, b) => a + b),
-            task.Let(v => Task.FromResult(v - 10)).Let(v => Task.FromResult(v - 8)).I((a, b, c) => a + b + c),
-        ];
-        foreach (var sum in sums)
-            Assert.Equal(42, await sum);
     }
 
     [Fact]
@@ -456,10 +300,10 @@ public class StructuredConcurrencyAwaitedStagesTests : StructuredConcurrencyTest
     [Fact]
     public async Task Cancel_ReachesTheJobOfAPipeThatAStageHasReturned()
     {
-        var started = 0;
+        using var started = new SemaphoreSlim(0);
         StructuredTask<int> Inner() => 1.I(async (v, ct) =>
         {
-            Interlocked.Increment(ref started);
+            started.Release();
             await Task.Delay(System.Threading.Timeout.Infinite, ct);
             return v;
         });
@@ -473,48 +317,14 @@ public class StructuredConcurrencyAwaitedStagesTests : StructuredConcurrencyTest
             1.Let(() => Job()).Let(_ => Inner()),
             1.Let(() => Job()).I((_, _) => Inner()),
             1.Let(() => Job()).Let(() => Job()).I((_, _, _) => Inner()),
-            .. StagesWithAPipeAsResult().Select(stage => stage(Inner).I(inner => inner)),
+            .. StagesWithAPipeAsResult().Select(stage => stage.Value(Inner).I(inner => inner)),
         ];
-        for (var i = 0; i < 1000 && Volatile.Read(ref started) < pipes.Length; i++)
-            await Task.Delay(10);
-        Assert.Equal(pipes.Length, started);
+        foreach (var _ in pipes)
+            Assert.True(await started.WaitAsync(Timeout));
 
         foreach (var pipe in pipes)
             pipe.CancellationTokenSource.Cancel();
         await AssertAllEnd([.. pipes], TaskStatus.Canceled);
-    }
-
-    [Fact]
-    public async Task Cancel_BeforeAStageHasStarted_DoesNotStartIt()
-    {
-        var source = NewSource();
-        async Task<(int, int)> Pair() { var v = await source.Task; return (v, v); }
-        // A stage of your own. It decides itself whether it observes a cancellation at its end.
-        StructuredTask<int> OwnStage() => new(source.Task, Pipe(Job()));
-        var started = 0;
-        int Start() => Interlocked.Increment(ref started);
-        StructuredTask<int>[] pipes =
-        [
-            source.Task.I((int _) => Start()),
-            source.Task.I((int _) => Task.FromResult(Start())),
-            source.Task.I((int _) => Pipe(Task.FromResult(Start()))),
-            source.Task.I((int _, CancellationToken ct) => Task.FromResult(Start())),
-            Pair().I((a, b) => Start()),
-            Pair().I((a, b) => Task.FromResult(Start())),
-            Pair().I((a, b) => Pipe(Task.FromResult(Start()))),
-            Pair().I((a, b, ct) => Task.FromResult(Start())),
-            OwnStage().I(_ => Start()),
-            OwnStage().I(_ => Task.FromResult(Start())),
-            OwnStage().I(_ => Pipe(Task.FromResult(Start()))),
-            OwnStage().I((_, ct) => Task.FromResult(Start())),
-        ];
-
-        foreach (var pipe in pipes)
-            pipe.CancellationTokenSource.Cancel();
-        source.SetResult(1);
-
-        await AssertAllEnd([.. pipes], TaskStatus.Canceled);
-        Assert.Equal(0, started);
     }
 
     [Fact]
@@ -523,29 +333,14 @@ public class StructuredConcurrencyAwaitedStagesTests : StructuredConcurrencyTest
         static async StructuredTask<int> Wait(Task<int> task) => await task;
 
         var work = NewSource();
-        StructuredTask<int>[] pipes =
-        [
-            Pipe(work.Task),
-            Wait(work.Task),
-            1.I(_ => work.Task),
-            1.I((_, ct) => work.Task),
-            1.I(_ => Pipe(work.Task)),
-            1.I(_ => Wait(work.Task)),
-            (1, 2).I((a, b) => work.Task),
-            Job().I((int _) => work.Task),
-            Job().I((int _, CancellationToken ct) => work.Task),
-            Job().I((int _) => Pipe(work.Task)),
-        ];
-        var let = work.Task.Let(() => Job());
+        StructuredTask<int>[] pipes = [Pipe(work.Task), Wait(work.Task), 1.I(_ => Wait(work.Task)), work.Task.Let(() => Job())];
 
         foreach (var pipe in pipes)
             pipe.CancellationTokenSource.Cancel();
-        let.CancellationTokenSource.Cancel();
-        Task[] ends = [.. pipes, let];
-        Assert.All(ends, end => Assert.False(end.IsCompleted));
+        Assert.All(pipes, pipe => Assert.False(((Task<int>)pipe).IsCompleted));
         work.SetResult(1);
 
-        await AssertAllEnd(ends, TaskStatus.Canceled);
+        await AssertAllEnd([.. pipes], TaskStatus.Canceled);
     }
 
     [Fact]
@@ -571,25 +366,5 @@ public class StructuredConcurrencyAwaitedStagesTests : StructuredConcurrencyTest
         Assert.False(chain.IsCompleted);
         running.SetResult(2);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => chain.WaitAsync(Timeout));
-    }
-
-    [Fact]
-    public async Task Cancel_WhileASynchronousFunctionRuns_EndsAsCanceled()
-    {
-        static int Cancel(StructuredTask pipe)
-        {
-            pipe.CancellationTokenSource.Cancel();
-            return 0;
-        }
-
-        var pipe = Pipe(Job());
-        var chain = 1.Let(() => Job());
-        var longChain = 1.Let(() => Job()).Let(() => Job());
-        await AssertAllEnd(
-        [
-            pipe.I(_ => Cancel(pipe)),
-            chain.I((_, _) => Cancel(chain)),
-            longChain.I((_, _, _) => Cancel(longChain)),
-        ], TaskStatus.Canceled);
     }
 }

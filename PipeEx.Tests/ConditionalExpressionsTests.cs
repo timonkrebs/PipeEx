@@ -2,29 +2,111 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using PipeEx.ConditionalExpressions;
 
-using static BunsenBurner.ArrangeActAssert;
+namespace Consumer.Tests;
 
-namespace PipeEx.Tests;
-
-public class IfExpressionsValueTests
+// The functions throw if they get a score that belongs to another branch. So these tests also check that only the
+// right functions run.
+public class IfExpressionsTests
 {
-    [Fact]
-    public Task Test_If_Values_PredicateTrue() =>
-    Arrange(() => 2)
-    .Act(x => x.If(val => val <= 2, "Woohoo", "Noooo"))
-    .Assert(result => Assert.Equal("Woohoo", result));
+    private static bool IsA(int score) => score >= 90;
+    private static bool IsB(int score) => !IsA(score) ? score >= 80 : throw new InvalidOperationException("The first branch has already matched.");
+
+    private static string A(int score) => score >= 90 ? "A" : throw new InvalidOperationException("The wrong branch runs.");
+    private static string B(int score) => score is >= 80 and < 90 ? "B" : throw new InvalidOperationException("The wrong branch runs.");
+    private static string F(int score) => score < 80 ? "F" : throw new InvalidOperationException("The wrong branch runs.");
+
+    private static async Task<string> AAsync(int score) { await Task.Yield(); return A(score); }
+    private static async Task<string> BAsync(int score) { await Task.Yield(); return B(score); }
+    private static async Task<string> FAsync(int score) { await Task.Yield(); return F(score); }
 
     [Fact]
-    public Task Test_If_Values_PredicateFalse() =>
-    Arrange(() => 3)
-    .Act(x => x.If(val => val <= 2, "Woohoo", "Noooo"))
-    .Assert(result => Assert.Equal("Noooo", result));
+    public Task If_WithTwoBranches_RunsTheRightOne()
+    {
+        static bool IsF(int score) => score < 80;
+        Case<Func<int, Task<string>>>[] forms =
+        [
+            new(score => Task.FromResult(score.If(IsF, F, A))),
+            new(score => score.If(IsF, FAsync, AAsync)),
+            new(score => score.If(IsF, FAsync, A)),
+            new(score => score.If(IsF, F, AAsync)),
+            new(score => Task.FromResult(score.If(IsF, "F", "A"))),
+            new(score => Task.FromResult(score).If(IsF, F, A)),
+            new(score => Task.FromResult(score).If(IsF, FAsync, AAsync)),
+            new(score => Task.FromResult(score).If(IsF, FAsync, A)),
+            new(score => Task.FromResult(score).If(IsF, F, AAsync)),
+            new(score => Task.FromResult(score).If(IsF, "F", "A")),
+        ];
+        return Assert.AllAsync(forms, async form =>
+        {
+            Assert.Equal("F", await form.Value(42));
+            Assert.Equal("A", await form.Value(95));
+        });
+    }
 
     [Fact]
-    public Task Test_If_Values_TaskSource() =>
-    Arrange(() => 2)
-    .Act(async x => await Task.FromResult(x).If(val => val <= 2, "Woohoo", "Noooo"))
-    .Assert(result => Assert.Equal("Woohoo", result));
+    public Task IfChain_RunsTheFirstBranchThatMatches()
+    {
+        // Every overload of If, ElseIf and Else.
+        Case<Func<int, Task<string>>>[] chains =
+        [
+            new(score => Task.FromResult(score.If(IsA, "A").ElseIf(IsB, "B").Else("F"))),
+            new(score => Task.FromResult(score.If(IsA, A).ElseIf(IsB, B).Else(F))),
+            new(score => score.If(IsA, A).ElseIf(IsB, B).Else(FAsync)),
+            new(score => score.If(IsA, A).ElseIf(IsB, BAsync).Else(F)),
+            new(score => score.If(IsA, AAsync).ElseIf(IsB, B).Else(FAsync)),
+            new(score => Task.FromResult(score).If(IsA, "A").ElseIf(IsB, "B").Else("F")),
+            new(score => Task.FromResult(score).If(IsA, A).ElseIf(IsB, B).Else(F)),
+            new(score => Task.FromResult(score).If(IsA, AAsync).ElseIf(IsB, BAsync).Else(FAsync)),
+        ];
+        return Assert.AllAsync(chains, async chain =>
+        {
+            Assert.Equal("A", await chain.Value(95));
+            Assert.Equal("B", await chain.Value(85));
+            Assert.Equal("F", await chain.Value(42));
+        });
+    }
+}
+
+// The functions here return a Task or ValueTask without a result.
+public class IfExpressionsPlainTaskTests
+{
+    private static readonly Func<Func<Task>, Task>[] Forms = [.. FormsWith(run => run()), .. FormsWith(AwaitableOnce)];
+
+    private static Func<Func<Task>, Task>[] FormsWith<T>(Func<Func<Task>, T> start)
+    {
+        var source = Task.FromResult(1);
+        return
+        [
+            run => source.If(x => x <= 2, _ => start(run)),
+            run => source.If(x => x <= 2, _ => start(run), NotExpected<T>),
+            run => source.If(x => x > 2, NotExpected<T>, _ => start(run)),
+            run => source.If(x => x > 2, NotExpected<T>).ElseIf(x => x <= 2, _ => start(run)),
+            run => source.If(x => x > 2, NotExpected<T>).Else(_ => start(run)),
+            run => source.If(x => x <= 2, _ => start(run)).ElseIf(x => x <= 2, NotExpected<T>).Else(NotExpected<T>),
+        ];
+    }
+
+    private static T NotExpected<T>(int x) => throw new InvalidOperationException("The wrong branch runs.");
+
+    // The ValueTasks of sockets and channels can only be awaited once, and so can this one.
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
+    private static async ValueTask AwaitableOnce(Func<Task> run) => await run();
+
+    [Fact]
+    public Task Test_If_TaskSource_WaitsForPlainTask() => Assert.AllAsync(Forms, async form =>
+    {
+        var finished = false;
+        await form(async () => { await Task.Delay(20); finished = true; });
+        Assert.True(finished);
+    });
+
+    [Fact]
+    public Task Test_If_TaskSource_ReportsFailureOfPlainTask() => Assert.AllAsync(Forms, form =>
+        Assert.ThrowsAsync<TimeoutException>(() => form(async () => { await Task.Yield(); throw new TimeoutException(); })));
+
+    [Fact]
+    public async Task Test_If_TaskSource_ValueTaskCanBeAwaitedAgain() =>
+        await await Task.FromResult(1).If(x => x <= 2, _ => AwaitableOnce(() => Task.Delay(1)), NotExpected<ValueTask>);
 }
 
 // These calls are compile errors, except in code that is itself obsolete.
@@ -71,455 +153,89 @@ public class IfExpressionsRejectedFunctionTests
             method => Assert.True(method.GetCustomAttribute<ObsoleteAttribute>()?.IsError));
 }
 
-public class IfExpressionsAsyncTests
+public class WhenAndGuardTests
 {
-    private static async Task<int> AddTwoAsync(int x)
+    // Every overload that runs one action. The value is always 3.
+    private static Case<Func<Func<int, bool>, Func<int, Task>, Task<int>>>[] AsyncForms { get; } =
+    [
+        new((condition, action) => 3.When(condition, action)),
+        new((condition, action) => Task.FromResult(3).When(condition, action)),
+        new(async (condition, action) => (await 3.Guard(condition, action)).Value),
+        new(async (condition, action) => (await Task.FromResult(3).Guard(condition, action)).Value),
+        new(async (condition, action) => (await 3.Guard(value => value > 0, _ => { }).Guard(condition, action)).Value),
+        new(async (condition, action) => (await Task.FromResult(3).Guard(value => value > 0, _ => { }).Guard(condition, action)).Value),
+        new((condition, action) => 3.Guard(value => !condition(value), _ => { }).Else(action)),
+        new((condition, action) => Task.FromResult(3).Guard(value => !condition(value), _ => { }).Else(action)),
+    ];
+
+    private static Case<Func<Func<int, bool>, Action<int>, Task<int>>>[] SyncForms { get; } =
+    [
+        new((condition, action) => Task.FromResult(3.When(condition, action))),
+        new((condition, action) => Task.FromResult(3).When(condition, action)),
+        new((condition, action) => Task.FromResult(3.Guard(condition, action).Value)),
+        new(async (condition, action) => (await Task.FromResult(3).Guard(condition, action)).Value),
+        new((condition, action) => Task.FromResult(3.Guard(value => value > 0, _ => { }).Guard(condition, action).Value)),
+        new(async (condition, action) => (await Task.FromResult(3).Guard(value => value > 0, _ => { }).Guard(condition, action)).Value),
+        new((condition, action) => Task.FromResult(3.Guard(value => !condition(value), _ => { }).Else(action))),
+        new((condition, action) => Task.FromResult(3).Guard(value => !condition(value), _ => { }).Else(action)),
+    ];
+
+    [Fact]
+    public async Task Action_RunsOnlyIfTheConditionHolds()
     {
-        await Task.Yield();
-        return x + 2;
+        await Assert.AllAsync(SyncForms, form => AssertRuns(form.Value));
+        await Assert.AllAsync(AsyncForms, form => AssertRuns((condition, action) => form.Value(condition, value => { action(value); return Task.CompletedTask; })));
+
+        static async Task AssertRuns(Func<Func<int, bool>, Action<int>, Task<int>> run)
+        {
+            var values = new List<int>();
+            Assert.Equal(3, await run(value => value > 3, values.Add));
+            Assert.Empty(values);
+            Assert.Equal(3, await run(value => value == 3, values.Add));
+            Assert.Equal([3], values);
+        }
     }
 
-    private static async Task<string> ToWordAsync(string word)
+    [Fact]
+    public Task AsyncAction_IsAwaited() => Assert.AllAsync(AsyncForms, async form =>
     {
-        await Task.Yield();
-        return word;
-    }
-
-    [Fact]
-    public Task Test_If_AsyncTransform_PredicateTrue() =>
-    Arrange(() => 1)
-    .Act(async x => await x.If(val => val <= 2, AddTwoAsync).Else(val => val))
-    .Assert(result => Assert.Equal(3, result));
-
-    [Fact]
-    public Task Test_If_AsyncTransform_PredicateFalse_ElseReturnsSource() =>
-    Arrange(() => 5)
-    .Act(async x => await x.If(val => val <= 2, AddTwoAsync).Else(val => val))
-    .Assert(result => Assert.Equal(5, result));
-
-    [Fact]
-    public Task Test_If_AsyncTransform_PredicateFalse_TransformNotInvoked()
-    {
-        var invoked = false;
-        return Arrange(() => 5)
-        .Act(async x => await x.If(val => val <= 2, async val => { invoked = true; await Task.Yield(); return val; }).Else(val => val))
-        .Assert(_ => Assert.False(invoked));
-    }
-
-    [Fact]
-    public Task Test_IfElse_BothAsync_PredicateTrue() =>
-    Arrange(() => 2)
-    .Act(async x => await x.If(val => val <= 2, _ => ToWordAsync("Woohoo"), _ => ToWordAsync("Noooo")))
-    .Assert(result => Assert.Equal("Woohoo", result));
-
-    [Fact]
-    public Task Test_IfElse_BothAsync_PredicateFalse() =>
-    Arrange(() => 3)
-    .Act(async x => await x.If(val => val <= 2, _ => ToWordAsync("Woohoo"), _ => ToWordAsync("Noooo")))
-    .Assert(result => Assert.Equal("Noooo", result));
-
-    [Fact]
-    public Task Test_IfElse_AsyncThen_SyncElse() =>
-    Arrange(() => 1)
-    .Act(async x => await x.If(val => val <= 2, AddTwoAsync, val => val - 2))
-    .Assert(result => Assert.Equal(3, result));
-
-    [Fact]
-    public Task Test_IfElse_SyncThen_AsyncElse() =>
-    Arrange(() => 5)
-    .Act(async x => await x.If(val => val <= 2, val => val - 2, AddTwoAsync))
-    .Assert(result => Assert.Equal(7, result));
-
-    [Fact]
-    public Task Test_If_TaskSource_SyncTransform() =>
-    Arrange(() => 1)
-    .Act(async x => await Task.FromResult(x).If(val => val <= 2, val => val + 2).Else(val => val))
-    .Assert(result => Assert.Equal(3, result));
-
-    [Fact]
-    public Task Test_If_TaskSource_AsyncTransform() =>
-    Arrange(() => 1)
-    .Act(async x => await Task.FromResult(x).If(val => val <= 2, AddTwoAsync).Else(val => val))
-    .Assert(result => Assert.Equal(3, result));
-
-    [Fact]
-    public Task Test_IfElse_TaskSource_SyncTransforms() =>
-    Arrange(() => 7)
-    .Act(async x => await Task.FromResult(x).If(val => val % 2 == 0, val => "even", val => "odd"))
-    .Assert(result => Assert.Equal("odd", result));
-
-    [Fact]
-    public Task Test_IfElse_TaskSource_BothAsync() =>
-    Arrange(() => 2)
-    .Act(async x => await Task.FromResult(x).If(val => val <= 2, _ => ToWordAsync("Woohoo"), _ => ToWordAsync("Noooo")))
-    .Assert(result => Assert.Equal("Woohoo", result));
-
-    [Fact]
-    public Task Test_IfElse_TaskSource_AsyncThen_SyncElse() =>
-    Arrange(() => 1)
-    .Act(async x => await Task.FromResult(x).If(val => val <= 2, AddTwoAsync, val => val - 2))
-    .Assert(result => Assert.Equal(3, result));
-
-    [Fact]
-    public Task Test_IfElse_TaskSource_SyncThen_AsyncElse() =>
-    Arrange(() => 5)
-    .Act(async x => await Task.FromResult(x).If(val => val <= 2, val => val - 2, AddTwoAsync))
-    .Assert(result => Assert.Equal(7, result));
-}
-
-// The functions here return a Task or ValueTask without a result.
-public class IfExpressionsPlainTaskTests
-{
-    private static readonly Func<Func<Task>, Task>[] Forms = [.. FormsWith(run => run()), .. FormsWith(AwaitableOnce)];
-
-    private static Func<Func<Task>, Task>[] FormsWith<T>(Func<Func<Task>, T> start)
-    {
-        var source = Task.FromResult(1);
-        return
-        [
-            run => source.If(x => x <= 2, _ => start(run)),
-            run => source.If(x => x <= 2, _ => start(run), NotExpected<T>),
-            run => source.If(x => x > 2, NotExpected<T>, _ => start(run)),
-            run => source.If(x => x > 2, NotExpected<T>).ElseIf(x => x <= 2, _ => start(run)),
-            run => source.If(x => x > 2, NotExpected<T>).Else(_ => start(run)),
-            run => source.If(x => x <= 2, _ => start(run)).ElseIf(x => x <= 2, NotExpected<T>).Else(NotExpected<T>),
-        ];
-    }
-
-    private static T NotExpected<T>(int x) => throw new InvalidOperationException("The wrong branch runs.");
-
-    // The ValueTasks of sockets and channels can only be awaited once, and so can this one.
-    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
-    private static async ValueTask AwaitableOnce(Func<Task> run) => await run();
-
-    [Fact]
-    public Task Test_If_TaskSource_WaitsForPlainTask() => Assert.AllAsync(Forms, async form =>
-    {
-        var finished = false;
-        await form(async () => { await Task.Delay(20); finished = true; });
-        Assert.True(finished);
+        var action = new TaskCompletionSource();
+        var result = form.Value(_ => true, _ => action.Task);
+        Assert.False(result.IsCompleted);
+        action.SetException(new TimeoutException());
+        await Assert.ThrowsAsync<TimeoutException>(() => result);
     });
 
+    // Every overload of Guard that can follow another one.
     [Fact]
-    public Task Test_If_TaskSource_ReportsFailureOfPlainTask() => Assert.AllAsync(Forms, form =>
-        Assert.ThrowsAsync<TimeoutException>(() => form(async () => { await Task.Yield(); throw new TimeoutException(); })));
-
-    [Fact]
-    public async Task Test_If_TaskSource_ValueTaskCanBeAwaitedAgain() =>
-        await await Task.FromResult(1).If(x => x <= 2, _ => AwaitableOnce(() => Task.Delay(1)), NotExpected<ValueTask>);
-}
-
-public class WhenExpressionsAsyncTests
-{
-    [Fact]
-    public Task Test_When_AsyncAction_PredicateTrue_ActionExecutes()
+    public Task GuardChain_StopsAtTheFirstConditionThatDoesNotHold_AndThenRunsElse()
     {
-        var executed = false;
-        return Arrange(() => 10)
-        .Act(async x => await x.When(val => val > 5, async _ => { await Task.Yield(); executed = true; }))
-        .Assert(result =>
+        static bool First(int value) => value > 1;
+        static bool Second(int value) => value != 2;   // holds for 1, too, but then the first one has not
+        static async Task LogAsync(List<string> log, string text) { await Task.Yield(); log.Add(text); }
+
+        Case<Func<int, List<string>, Task<int>>>[] chains =
+        [
+            new((x, log) => Task.FromResult(x.Guard(First, _ => log.Add("1")).Guard(Second, _ => log.Add("2")).Else(_ => log.Add("else")))),
+            new((x, log) => x.Guard(First, _ => log.Add("1")).Guard(Second, _ => LogAsync(log, "2")).Else(_ => log.Add("else"))),
+            new((x, log) => x.Guard(First, _ => LogAsync(log, "1")).Guard(Second, _ => log.Add("2")).Else(_ => log.Add("else"))),
+            new((x, log) => x.Guard(First, _ => LogAsync(log, "1")).Guard(Second, _ => LogAsync(log, "2")).Else(_ => log.Add("else"))),
+        ];
+        return Assert.AllAsync(chains, async chain =>
         {
-            Assert.True(executed);
-            Assert.Equal(10, result);
+            foreach (var (value, expected) in new[] { (3, "1, 2"), (2, "1, else"), (1, "else") })
+            {
+                var log = new List<string>();
+                Assert.Equal(value, await chain.Value(value, log));
+                Assert.Equal(expected, string.Join(", ", log));
+            }
         });
     }
 
     [Fact]
-    public Task Test_When_AsyncAction_PredicateFalse_ActionNotExecuted()
+    public void Guard_TellsWhetherItsConditionDidNotHold()
     {
-        var executed = false;
-        return Arrange(() => 3)
-        .Act(async x => await x.When(val => val > 5, async _ => { await Task.Yield(); executed = true; }))
-        .Assert(result =>
-        {
-            Assert.False(executed);
-            Assert.Equal(3, result);
-        });
+        Assert.False(3.Guard(value => value == 3, _ => { }).Skip);
+        Assert.True(3.Guard(value => value != 3, _ => { }).Skip);
     }
-
-    [Fact]
-    public Task Test_When_TaskSource_SyncAction()
-    {
-        var executed = false;
-        return Arrange(() => 10)
-        .Act(async x => await Task.FromResult(x).When(val => val > 5, _ => executed = true))
-        .Assert(result =>
-        {
-            Assert.True(executed);
-            Assert.Equal(10, result);
-        });
-    }
-
-    [Fact]
-    public Task Test_When_TaskSource_AsyncAction()
-    {
-        var executed = false;
-        return Arrange(() => 10)
-        .Act(async x => await Task.FromResult(x).When(val => val > 5, async _ => { await Task.Yield(); executed = true; }))
-        .Assert(result =>
-        {
-            Assert.True(executed);
-            Assert.Equal(10, result);
-        });
-    }
-}
-
-public class GuardExpressionsAsyncTests
-{
-    [Fact]
-    public Task Test_Guard_AsyncAction_PredicateTrue_ActionExecutes()
-    {
-        var executed = false;
-        return Arrange(() => 10)
-        .Act(async x => await x.Guard(val => val > 5, async _ => { await Task.Yield(); executed = true; }))
-        .Assert(result =>
-        {
-            Assert.True(executed);
-            Assert.False(result.Skip);
-        });
-    }
-
-    [Fact]
-    public Task Test_Guard_AsyncAction_PredicateFalse_Skips()
-    {
-        var executed = false;
-        return Arrange(() => 3)
-        .Act(async x => await x.Guard(val => val > 5, async _ => { await Task.Yield(); executed = true; }))
-        .Assert(result =>
-        {
-            Assert.False(executed);
-            Assert.True(result.Skip);
-        });
-    }
-
-    [Fact]
-    public Task Test_Guard_TaskSource_SyncAction()
-    {
-        var executed = false;
-        return Arrange(() => 10)
-        .Act(async x => await Task.FromResult(x).Guard(val => val > 5, _ => executed = true))
-        .Assert(result =>
-        {
-            Assert.True(executed);
-            Assert.False(result.Skip);
-        });
-    }
-
-    [Fact]
-    public Task Test_Guard_Chained_MixedSyncAsync()
-    {
-        var executed1 = false;
-        var executed2 = false;
-        return Arrange(() => 10)
-        .Act(async x => await x.Guard(val => val > 5, async _ => { await Task.Yield(); executed1 = true; })
-                               .Guard(val => val < 20, _ => executed2 = true))
-        .Assert(_ =>
-        {
-            Assert.True(executed1);
-            Assert.True(executed2);
-        });
-    }
-
-    [Fact]
-    public Task Test_Guard_Chained_SkipPropagates()
-    {
-        var executed2 = false;
-        return Arrange(() => 3)
-        .Act(async x => await x.Guard(val => val > 5, async _ => { await Task.Yield(); })
-                               .Guard(val => val < 20, async _ => { await Task.Yield(); executed2 = true; }))
-        .Assert(result =>
-        {
-            Assert.False(executed2);
-            Assert.True(result.Skip);
-        });
-    }
-
-    [Fact]
-    public Task Test_Guard_Else_AsyncAction_ExecutesWhenSkipped()
-    {
-        var elseExecuted = false;
-        return Arrange(() => 3)
-        .Act(async x => await x.Guard(val => val > 5, _ => { })
-                               .Else(async _ => { await Task.Yield(); elseExecuted = true; }))
-        .Assert(result =>
-        {
-            Assert.True(elseExecuted);
-            Assert.Equal(3, result);
-        });
-    }
-
-    [Fact]
-    public Task Test_Guard_TaskChain_Else_SyncAction()
-    {
-        var elseExecuted = false;
-        return Arrange(() => 3)
-        .Act(async x => await Task.FromResult(x).Guard(val => val > 5, async _ => { await Task.Yield(); })
-                                                .Else(_ => elseExecuted = true))
-        .Assert(result =>
-        {
-            Assert.True(elseExecuted);
-            Assert.Equal(3, result);
-        });
-    }
-
-    [Fact]
-    public Task Test_Guard_TaskChain_Else_AsyncAction_NotExecutedWhenNotSkipped()
-    {
-        var elseExecuted = false;
-        return Arrange(() => 10)
-        .Act(async x => await Task.FromResult(x).Guard(val => val > 5, _ => { })
-                                                .Else(async _ => { await Task.Yield(); elseExecuted = true; }))
-        .Assert(result =>
-        {
-            Assert.False(elseExecuted);
-            Assert.Equal(10, result);
-        });
-    }
-}
-
-public class IfChainTests
-{
-    [Fact]
-    public Task Test_IfChain_FirstBranchMatches() =>
-    Arrange(() => 95)
-    .Act(x => x.If(s => s >= 90, "A")
-               .ElseIf(s => s >= 80, "B")
-               .Else("F"))
-    .Assert(result => Assert.Equal("A", result));
-
-    [Fact]
-    public Task Test_IfChain_LaterBranchMatches() =>
-    Arrange(() => 85)
-    .Act(x => x.If(s => s >= 90, "A")
-               .ElseIf(s => s >= 80, "B")
-               .Else("F"))
-    .Assert(result => Assert.Equal("B", result));
-
-    [Fact]
-    public Task Test_IfChain_NoBranchMatches_ElseWins() =>
-    Arrange(() => 42)
-    .Act(x => x.If(s => s >= 90, "A")
-               .ElseIf(s => s >= 80, "B")
-               .Else("F"))
-    .Assert(result => Assert.Equal("F", result));
-
-    [Fact]
-    public Task Test_IfChain_Transforms() =>
-    Arrange(() => 4)
-    .Act(x => x.If(s => s % 2 == 0, s => s * 10)
-               .ElseIf(s => s % 3 == 0, s => s * 100)
-               .Else(s => s))
-    .Assert(result => Assert.Equal(40, result));
-
-    [Fact]
-    public Task Test_IfChain_ElseTransform_ReceivesSource() =>
-    Arrange(() => 7)
-    .Act(x => x.If(s => s % 2 == 0, s => s * 10)
-               .ElseIf(s => s % 3 == 0, s => s * 100)
-               .Else(s => s + 1))
-    .Assert(result => Assert.Equal(8, result));
-
-    [Fact]
-    public Task Test_IfChain_FirstMatchWins_LaterPredicatesNotEvaluated()
-    {
-        var laterPredicateEvaluated = false;
-        var laterTransformEvaluated = false;
-        return Arrange(() => 95)
-        .Act(x => x.If(s => s >= 90, "A")
-                   .ElseIf(s => { laterPredicateEvaluated = true; return s >= 80; }, s => { laterTransformEvaluated = true; return "B"; })
-                   .Else("F"))
-        .Assert(result =>
-        {
-            Assert.Equal("A", result);
-            Assert.False(laterPredicateEvaluated);
-            Assert.False(laterTransformEvaluated);
-        });
-    }
-
-    [Fact]
-    public Task Test_IfChain_NonMatchingTransformNotEvaluated()
-    {
-        var firstTransformEvaluated = false;
-        return Arrange(() => 85)
-        .Act(x => x.If(s => s >= 90, s => { firstTransformEvaluated = true; return "A"; })
-                   .ElseIf(s => s >= 80, "B")
-                   .Else("F"))
-        .Assert(result =>
-        {
-            Assert.Equal("B", result);
-            Assert.False(firstTransformEvaluated);
-        });
-    }
-}
-
-public class IfChainAsyncTests
-{
-    private static async Task<string> WordAsync(string word)
-    {
-        await Task.Yield();
-        return word;
-    }
-
-    [Fact]
-    public Task Test_IfChain_AsyncTransform_Matches() =>
-    Arrange(() => 95)
-    .Act(async x => await x.If(s => s >= 90, _ => WordAsync("A"))
-                           .ElseIf(s => s >= 80, _ => WordAsync("B"))
-                           .Else(_ => WordAsync("F")))
-    .Assert(result => Assert.Equal("A", result));
-
-    [Fact]
-    public Task Test_IfChain_AsyncElseIfBranch_Matches() =>
-    Arrange(() => 85)
-    .Act(async x => await x.If(s => s >= 90, _ => WordAsync("A"))
-                           .ElseIf(s => s >= 80, _ => WordAsync("B"))
-                           .Else(_ => WordAsync("F")))
-    .Assert(result => Assert.Equal("B", result));
-
-    [Fact]
-    public Task Test_IfChain_AsyncElse_Wins() =>
-    Arrange(() => 42)
-    .Act(async x => await x.If(s => s >= 90, _ => WordAsync("A"))
-                           .ElseIf(s => s >= 80, _ => WordAsync("B"))
-                           .Else(_ => WordAsync("F")))
-    .Assert(result => Assert.Equal("F", result));
-
-    [Fact]
-    public Task Test_IfChain_TaskSource_SyncBranches() =>
-    Arrange(() => 85)
-    .Act(async x => await Task.FromResult(x).If(s => s >= 90, "A")
-                                            .ElseIf(s => s >= 80, "B")
-                                            .Else("F"))
-    .Assert(result => Assert.Equal("B", result));
-
-    [Fact]
-    public Task Test_IfChain_TaskSource_MixedBranches() =>
-    Arrange(() => 42)
-    .Act(async x => await Task.FromResult(x).If(s => s >= 90, _ => WordAsync("A"))
-                                            .ElseIf(s => s >= 80, s => $"B{s}")
-                                            .Else("F"))
-    .Assert(result => Assert.Equal("F", result));
-
-    [Fact]
-    public Task Test_IfChain_AsyncBranch_OnlyMatchedBranchAwaited()
-    {
-        var unmatchedInvoked = false;
-        return Arrange(() => 85)
-        .Act(async x => await x.If(s => s >= 90, async _ => { unmatchedInvoked = true; await Task.Yield(); return "A"; })
-                               .ElseIf(s => s >= 80, _ => WordAsync("B"))
-                               .Else(_ => WordAsync("F")))
-        .Assert(result =>
-        {
-            Assert.Equal("B", result);
-            Assert.False(unmatchedInvoked);
-        });
-    }
-
-    [Fact]
-    public Task Test_IfChain_TaskChain_ElseValue_NotUsedWhenMatched() =>
-    Arrange(() => 95)
-    .Act(async x => await Task.FromResult(x).If(s => s >= 90, _ => WordAsync("A"))
-                                            .ElseIf(s => s >= 80, "B")
-                                            .Else("F"))
-    .Assert(result => Assert.Equal("A", result));
 }

@@ -3,17 +3,15 @@
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <IsPackable>false</IsPackable>
-    <IsTestProject>true</IsTestProject>
+    <OutputType>Exe</OutputType>
+    <!-- xUnit1051: the tests pass tokens of their own, or none on purpose. -->
+    <NoWarn>$(NoWarn);xUnit1051</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="BunsenBurner" Version="7.0.2" />
-    <PackageReference Include="coverlet.collector" Version="10.1.1" />
-    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.13.0" />
-    <PackageReference Include="xunit" Version="2.9.3" />
-    <PackageReference Include="xunit.runner.visualstudio" Version="4.0.2" />
+    <PackageReference Include="xunit.v3" Version="4.0.4" />
   </ItemGroup>
-  
+
   <ItemGroup>
     <ProjectReference Include="..\PipeEx\PipeEx.csproj" />
     <ProjectReference Include="..\PipeEx.StructuredConcurrency\PipeEx.StructuredConcurrency.csproj" />

@@ -1,38 +1,36 @@
 using PipeEx;
 using PipeEx.StructuredConcurrency;
 
-// Outside the PipeEx namespace on purpose, like the code that uses the packages
-// (see StructuredConcurrencyOverloadResolutionTests).
 namespace Consumer.Tests;
 
 // A value that Let has started belongs to the pipe, even if no stage takes it: later stages do not wait for
 // it, but the pipe ends only when the value is there, and fails if it fails.
 public class StructuredConcurrencyLetValueTests : StructuredConcurrencyTestBase
 {
-    [Fact]
-    public async Task FailureOfTheLetValue_FailsThePipe()
-    {
-        StructuredTask<int>[] pipes = [.. Lets(() => FailAsync()), .. Continue(1.Let(() => FailAsync()))];
+    // Every pipe with a value that no stage takes.
+    private static Case<StructuredTask<int>>[] PipesWith(Func<Task<int>> letValue) =>
+        [.. Lets(letValue), .. Add([.. StagesOnAPipe, .. SynchronousStages], () => 1.Let(letValue))];
 
-        await AssertAllEnd([.. pipes], TaskStatus.Faulted);
-    }
+    [Fact]
+    public async Task FailureOfTheLetValue_FailsThePipe() =>
+        await AssertAllEnd(PipesWith(() => FailAsync()), TaskStatus.Faulted);
 
     [Fact]
     public async Task ThePipeEndsOnlyWhenTheLetValueIsThere()
     {
-        var letValue = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
-        Task<int>[] pipes = [.. Lets(() => letValue.Task), .. Continue(1.Let(() => letValue.Task))];
+        var letValue = NewSource();
+        var pipes = PipesWith(() => letValue.Task);
 
         await Task.Delay(50);
-        Assert.All(pipes, pipe => Assert.False(pipe.IsCompleted));
+        Assert.All(pipes, pipe => Assert.False(((Task<int>)pipe.Value).IsCompleted));
         letValue.SetResult(1);
-        await Task.WhenAll(pipes).WaitAsync(Timeout);
+        await AssertAllEnd(pipes, TaskStatus.RanToCompletion);
     }
 
     [Fact]
     public async Task LaterStagesDoNotWaitForTheLetValue()
     {
-        var letValue = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var letValue = NewSource();
         var lastStage = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         Task<int> pipe = 1.Let(() => letValue.Task)
@@ -87,17 +85,15 @@ public class StructuredConcurrencyLetValueTests : StructuredConcurrencyTestBase
     public async Task Cancel_WhileOnlyTheLetValueIsRunning_EndsThePipeAsCanceled()
     {
         // These jobs ignore the token, so the pipe has to wait for them.
-        var letValue = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var started = 0;
-        var lets = Lets(() => { Interlocked.Increment(ref started); return letValue.Task; });
-        Task<int>[] pipes = [.. lets.Select(let => let.I(v => v))];
-        for (var i = 0; i < 1000 && Volatile.Read(ref started) < lets.Length; i++)
-            await Task.Delay(10);
-        Assert.Equal(lets.Length, started);
+        var letValue = NewSource();
+        using var started = new SemaphoreSlim(0);
+        Case<StructuredTask<int>>[] pipes = [.. Lets(() => { started.Release(); return letValue.Task; }).Select(let => let.Select(let => let.I(v => v)))];
+        foreach (var _ in pipes)
+            Assert.True(await started.WaitAsync(Timeout));
 
-        foreach (var let in lets)
-            let.CancellationTokenSource.Cancel();
-        Assert.All(pipes, pipe => Assert.False(pipe.IsCompleted));
+        foreach (var pipe in pipes)
+            pipe.Value.CancellationTokenSource.Cancel();
+        Assert.All(pipes, pipe => Assert.False(((Task<int>)pipe.Value).IsCompleted));
         letValue.SetResult(1);
         await AssertAllEnd(pipes, TaskStatus.Canceled);
 
@@ -105,26 +101,6 @@ public class StructuredConcurrencyLetValueTests : StructuredConcurrencyTestBase
         var interruptible = 1.Let(async (v, ct) => { await Task.Delay(System.Threading.Timeout.Infinite, ct); return v; }).I(v => v);
         interruptible.CancellationTokenSource.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ((Task<int>)interruptible).WaitAsync(Timeout));
-    }
-
-    [Fact]
-    public void Let_OnACancelledPipe_ThrowsWithoutStartingTheJob()
-    {
-        var started = 0;
-        Task<int> Start() { started++; return Job(); }
-
-        var pipe = Pipe(Job());
-        var chain = 1.Let(() => Job());
-        pipe.CancellationTokenSource.Cancel();
-        chain.CancellationTokenSource.Cancel();
-
-        Action[] lets =
-        [
-            () => pipe.Let(() => Start()), () => pipe.Let(_ => Start()), () => pipe.Let((_, ct) => Start()), () => pipe.Let(_ => Pipe(Start())),
-            () => chain.Let(() => Start()), () => chain.Let(_ => Start()), () => chain.Let((_, ct) => Start()), () => chain.Let(_ => Pipe(Start())),
-        ];
-        Assert.All(lets, let => Assert.ThrowsAny<OperationCanceledException>(let));
-        Assert.Equal(0, started);
     }
 
     [Fact]

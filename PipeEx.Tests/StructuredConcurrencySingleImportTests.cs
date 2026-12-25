@@ -26,4 +26,13 @@ public class StructuredConcurrencySingleImportTests
         await Task.WhenAll(stages).WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Equal(stages.Length, started);
     }
+
+    [Fact]
+    public async Task I_OnAValue_StartsThePipeOfItsFunction()
+    {
+        static StructuredTask<int> Pipe(int result) => new(Task.FromResult(result), CancellationToken.None);
+
+        Assert.Equal(5, await 5.I(v => Pipe(v)).I(v => v));
+        Assert.Equal(5, await (2, 3).I((a, b) => Pipe(a + b)).I(v => v));
+    }
 }

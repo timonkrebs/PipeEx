@@ -3,8 +3,6 @@ using System.Runtime.CompilerServices;
 using PipeEx;
 using PipeEx.StructuredConcurrency;
 
-// Outside the PipeEx namespace on purpose, like the code that uses the packages
-// (see StructuredConcurrencyOverloadResolutionTests).
 namespace Consumer.Tests;
 
 // A pipe can be disposed while it is still running, for example by a method that declares it with "using"
@@ -19,20 +17,26 @@ public class StructuredConcurrencyDisposeTests : StructuredConcurrencyTestBase
     }
 
     // Every kind of stage and of Let, all of them waiting for the source.
-    private static StructuredTask<int>[] PipesOn(Task<int> source)
-    {
-        async Task<(int, int)> Pair() { var v = await source; return (v, v); }
+    private static Case<StructuredTask<int>>[] PipesOn(Task<int> source) =>
+    [
+        .. Add([.. Stages, .. SynchronousStages], () => Pipe(source)),
+        .. Lets(() => source),
+        .. StagesWithAPipeAsResult().Select(stage => stage.Select(add => add(() => Pipe(source)).I(inner => inner))),
+    ];
 
-        return
-        [
-            .. Continue(Pipe(source)),
-            .. Lets(() => source),
-            source.I((int _, CancellationToken ct) => Job()),
-            source.I((int _) => Pipe(Job())),
-            Pair().I((a, b, ct) => Job()),
-            Pair().I((a, b) => Pipe(Job())),
-            .. StagesWithAPipeAsResult().Select(stage => stage(() => Pipe(source)).I(inner => inner)),
-        ];
+    [Fact]
+    public void Dispose_OfAnyStageButTheLastOne_DoesNothing()
+    {
+        Assert.All(StagesOnAPipe, stage =>
+        {
+            var pipe = Pipe(Job());
+            var last = stage.Value(pipe, (v, _) => Task.FromResult(v));
+
+            pipe.Dispose();
+            Assert.False(IsDisposed(last));
+            last.Dispose();
+            Assert.True(IsDisposed(pipe));
+        });
     }
 
     [Theory]
@@ -45,10 +49,10 @@ public class StructuredConcurrencyDisposeTests : StructuredConcurrencyTestBase
         var pipes = PipesOn(source.Task);
 
         foreach (var pipe in pipes)
-            pipe.Dispose();
+            pipe.Value.Dispose();
         End(source, outcome);
 
-        await AssertAllEnd([.. pipes], outcome);
+        await AssertAllEnd(pipes, outcome);
     }
 
     [Theory]
@@ -65,7 +69,7 @@ public class StructuredConcurrencyDisposeTests : StructuredConcurrencyTestBase
             Pipe(Job()).I(_ => DisposedTooEarly(source.Task)),
             1.Let(_ => DisposedTooEarly(source.Task)),
             Pipe(Job()).Let(_ => DisposedTooEarly(source.Task)),
-            .. StagesWithAPipeAsResult().Select(stage => stage(() => DisposedTooEarly(source.Task)).I(inner => inner)),
+            .. StagesWithAPipeAsResult().Select(stage => stage.Value(() => DisposedTooEarly(source.Task)).I(inner => inner)),
         ];
 
         End(source, outcome);
@@ -109,68 +113,12 @@ public class StructuredConcurrencyDisposeTests : StructuredConcurrencyTestBase
         var pipes = PipesOn(source.Task);
 
         foreach (var pipe in pipes)
-            pipe.CancellationTokenSource.Cancel();
+            pipe.Value.CancellationTokenSource.Cancel();
         foreach (var pipe in pipes)
-            pipe.Dispose();
+            pipe.Value.Dispose();
         source.SetResult(1);
 
-        await AssertAllEnd([.. pipes], TaskStatus.Canceled);
-    }
-
-    // A stage that is added to a cancelled pipe throws right away or returns a pipe that ends as cancelled.
-    // Either way, disposing the pipe that the caller is left with has to be enough.
-    [Fact]
-    public void Dispose_AfterAddingAStageToACancelledPipe_StillDisposesIt()
-    {
-        static void AssertStaysDisposable<TPipe>(Func<TPipe> create, Func<TPipe, StructuredTask>[] stages) where TPipe : StructuredTask
-        {
-            foreach (var stage in stages)
-            {
-                var pipe = create();
-                pipe.CancellationTokenSource.Cancel();
-                StructuredTask last = pipe;
-                try
-                {
-                    last = stage(pipe);
-                }
-                catch (OperationCanceledException)
-                {
-                }
-
-                last.Dispose();
-                Assert.True(IsDisposed(pipe));
-            }
-        }
-
-        AssertStaysDisposable(() => Pipe(Job()),
-        [
-            pipe => pipe.I(v => v),
-            pipe => pipe.I(_ => Job()),
-            pipe => pipe.I((_, ct) => Job()),
-            pipe => pipe.I(_ => Pipe(Job())),
-            pipe => pipe.Let(() => Job()),
-            pipe => pipe.Let(_ => Job()),
-            pipe => pipe.Let((_, ct) => Job()),
-            pipe => pipe.Let(_ => Pipe(Job())),
-        ]);
-        AssertStaysDisposable(() => 1.Let(() => Job()),
-        [
-            chain => chain.I((a, b) => a + b),
-            chain => chain.I((a, b) => Job()),
-            chain => chain.I((a, b, ct) => Job()),
-            chain => chain.I((a, b) => Pipe(Job())),
-            chain => chain.Let(() => Job()),
-            chain => chain.Let(_ => Job()),
-            chain => chain.Let((_, ct) => Job()),
-            chain => chain.Let(_ => Pipe(Job())),
-        ]);
-        AssertStaysDisposable(() => 1.Let(() => Job()).Let(() => Job()),
-        [
-            chain => chain.I((a, b, c) => a + b + c),
-            chain => chain.I((a, b, c) => Job()),
-            chain => chain.I((a, b, c, ct) => Job()),
-            chain => chain.I((a, b, c) => Pipe(Job())),
-        ]);
+        await AssertAllEnd(pipes, TaskStatus.Canceled);
     }
 
     [Fact]
@@ -263,19 +211,6 @@ public class StructuredConcurrencyDisposeTests : StructuredConcurrencyTestBase
         return pipe;
     }
 
-    private static bool IsDisposed(StructuredTask pipe)
-    {
-        try
-        {
-            _ = pipe.CancellationTokenSource.Token;
-            return false;
-        }
-        catch (ObjectDisposedException)
-        {
-            return true;
-        }
-    }
-
     [Fact]
     public async Task Dispose_LeavesPipesAloneThatOthersHaveReturnedOnTheSameSource()
     {
@@ -307,7 +242,7 @@ public class StructuredConcurrencyDisposeTests : StructuredConcurrencyTestBase
         ConcurrentBag<StructuredTask<int>> returned = [], returnedToOthers = [];
         var stages = StagesWithAPipeAsResult();
         StructuredTask<StructuredTask<int>>[] Build(ConcurrentBag<StructuredTask<int>> returned) =>
-            [.. stages.Select(stage => stage(() => AddTo(returned, new StructuredTask<int>(Job(), outside.Token))))];
+            [.. stages.Select(stage => stage.Value(() => AddTo(returned, new StructuredTask<int>(Job(), outside.Token))))];
         var others = Build(returnedToOthers);
         var pipes = Build(returned);
         await AssertAllEnd([.. others, .. pipes], TaskStatus.RanToCompletion);
