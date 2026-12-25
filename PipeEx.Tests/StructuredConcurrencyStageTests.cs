@@ -85,15 +85,9 @@ public class StructuredConcurrencyStageTests : StructuredConcurrencyTestBase
         await AssertFails("source", Fail("source").Let(() => Fail("value 1")).Let(() => Fail("value 2")).I((v, _, _) => v));
         await AssertFails("value 1", 1.Let(() => Fail("value 1")).Let(() => Fail("value 2")).I((v, _, _) => v));
         await AssertFails("value 1", 1.Let(() => Fail("value 1")).Let(() => Fail("value 2")));
-        await AssertFails("stage", 1.Let(() => Fail("value 1")).I(_ => Fail("stage")));
-        // It ends as soon as it gets to a failure, but not before.
-        await AssertFails("stage", 1.Let(() => NewSource().Task).I(_ => Fail("stage")));
-        Assert.False(1.Let(() => Fail("value")).I(_ => NewSource().Task).AsTask().IsCompleted);
-        var value = NewSource();
-        var pipe = 1.Let(() => value.Task).Let(() => Fail("value 2"));
-        Assert.False(pipe.AsTask().IsCompleted);
-        value.SetResult(1);
-        await AssertFails("value 2", pipe);
+        await AssertFails("stage", 1.Let(() => Fail("value")).I(_ => Fail("stage")));
+        // This also applies to a cancellation: some jobs fail with another exception if their token is cancelled.
+        await Assert.ThrowsAsync<TaskCanceledException>(async () => await 1.Let(() => Fail("value")).I(_ => Task.FromCanceled<int>(new(true))));
     }
 
     [Fact]

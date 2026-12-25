@@ -20,8 +20,8 @@ public abstract class StructuredTask
 
     /// <summary>
     /// Cancels the stages of the pipe, the values that <c>Let</c> has added, and the pipes that their functions have returned. A
-    /// stage that is already running is only interrupted if its function takes the token of the pipe. Otherwise the pipe waits for
-    /// it, and then ends as cancelled.
+    /// function that is already running is only interrupted if it takes the token of the pipe. Otherwise the pipe waits for it, and
+    /// then ends as cancelled.
     /// </summary>
     public CancellationTokenSource CancellationTokenSource { get; }
 
@@ -83,7 +83,7 @@ public abstract class StructuredTask
         }
         finally
         {
-            await ((Task)task).ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.SuppressThrowing);
+            await EndOf(task);
             link.Unregister();
         }
 
@@ -94,6 +94,10 @@ public abstract class StructuredTask
             await pipe.EndInside(inside);
         throw new OperationCanceledException(inside);
     }
+
+    // Waits for the task, however it ends.
+    private protected static ConfiguredTaskAwaitable EndOf(Task task) =>
+        task.ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.SuppressThrowing);
 
     // Waits for the end of this pipe as a part of the one with the token ct. A class that somebody else derives from this
     // one has no end.
@@ -163,37 +167,27 @@ public class StructuredTask<T> : StructuredTask, IDisposable
     // Others can use this pipe too, so a cancellation does not touch it once it has ended.
     internal override Task<T> EndInside(CancellationToken ct) => Completion.IsCompleted ? Completion : WaitFor(Completion, ct);
 
-    // The end of the pipe, which is what callers await: the result, but only once every Let value is there, too. Otherwise a
-    // value that no stage takes could be left running, and its failure would get lost. Only the last stage of a pipe needs
-    // it, so it is created on demand, and only once, because several threads can use the same pipe.
+    // The end of the pipe, which is what callers await: the result, but only once every Let value has ended, too. Otherwise a
+    // value that no stage takes could still be running when the caller releases what it uses, and its failure would get lost.
+    // Only the last stage of a pipe needs it, so it is created on demand, and only once, because several threads can use the
+    // same pipe.
     private Task<T> Completion => deferredTasks.Length == 0
         ? Task
         : LazyInitializer.EnsureInitialized(ref completion, ref completionLock, AwaitDeferredTasks);
 
     private async Task<T> AwaitDeferredTasks()
     {
-        try
-        {
-            var result = await Task;
-            foreach (var deferredTask in deferredTasks)
-                await deferredTask;
-            return result;
-        }
-        catch
-        {
-            // The first failure in this order ends the pipe. Reading the exceptions of the values after it keeps their
-            // failures from surfacing as an UnobservedTaskException.
-            foreach (var deferredTask in deferredTasks)
-                _ = deferredTask.ContinueWith(static task => _ = task.Exception, CancellationToken.None,
-                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-            throw;
-        }
+        await EndOf(System.Threading.Tasks.Task.WhenAll([Task, .. deferredTasks]));
+        var result = await Task;
+        foreach (var deferredTask in deferredTasks)
+            await deferredTask;
+        return result;
     }
 
     /// <summary>Awaits the end of the pipe: its last stage, and every value that <c>Let</c> has added.</summary>
     /// <remarks>
-    /// If several of them fail, the pipe ends with the first failure in the order of the chain, as soon as it gets there: the
-    /// stages come first, and then the values.
+    /// Also if a part fails or the pipe is cancelled, it ends only when nothing in it is running any more. If several parts
+    /// fail, it ends with the first failure in the order of the chain: the stages come first, and then the values.
     /// </remarks>
     public TaskAwaiter<T> GetAwaiter() => Completion.GetAwaiter();
 

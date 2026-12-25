@@ -3,35 +3,37 @@ using PipeEx.StructuredConcurrency;
 
 namespace Consumer.Tests;
 
-// A value that Let has started belongs to the pipe, even if no stage takes it: later stages do not wait for
-// it, but the pipe ends only when the value is there, and fails if it fails.
+// A value that Let has started belongs to the pipe, even if no stage takes it: later stages do not wait for it, but the pipe
+// ends only when the value is there, and fails if it fails.
 public class StructuredConcurrencyLetValueTests : StructuredConcurrencyTestBase
 {
     // Pipes with a value that no stage takes: as the last thing in the pipe, before every kind of stage, and in a pipe that a
-    // function returns.
-    private static Case<StructuredTask<int>>[] PipesWith(Func<Task<int>> letValue) =>
+    // function returns. Another part of the pipe is the job.
+    private static Case<StructuredTask<int>>[] PipesWith(Func<Task<int>> letValue, Func<Task<int>> job) =>
     [
-        new(1.Let(letValue)),
-        new(1.Let(letValue).Let(() => Job())),
-        new(1.Let(() => Job()).Let(letValue)),
-        new(1.Let(letValue).I(v => v)),
-        .. Add([.. Stages, .. SynchronousStages], () => 1.Let(letValue)),
-        new(1.I(_ => 2.Let(letValue).I(v => v))),
-        new(1.Let(_ => 2.Let(letValue)).I((a, b) => a + b)),
-        new(1.I(async _ => await Task.FromResult(2.Let(letValue))).I(_ => 1)),
+        new(job().Let(letValue)),
+        new(1.Let(letValue).Let(job)),
+        new(1.Let(job).Let(letValue)),
+        .. Add([.. Stages, .. SynchronousStages], () => 1.Let(letValue), (_, _) => job()),
+        new(1.I(_ => 2.Let(letValue).I(_ => job()))),
+        new(1.Let(_ => 2.Let(letValue).I(_ => job())).I((a, b) => a + b)),
+        new(1.I(async _ => await Task.FromResult(2.Let(letValue).I(_ => job()))).I(_ => 1)),
     ];
 
     [Fact]
     public async Task FailureOfTheLetValue_FailsThePipe() =>
-        await AssertAllEnd(PipesWith(() => FailAsync()), TaskStatus.Faulted);
+        await AssertAllEnd(PipesWith(() => FailAsync(), Job), TaskStatus.Faulted);
 
+    // Otherwise, the value could still use something that the caller releases after the end of the pipe.
     [Theory]
     [InlineData(TaskStatus.RanToCompletion)]
+    [InlineData(TaskStatus.Faulted)]
     [InlineData(TaskStatus.Canceled)]
-    public async Task ThePipeEndsOnlyWhenTheLetValueIsThere(TaskStatus expected)
+    public async Task HoweverThePipeEnds_ItEndsOnlyWhenTheLetValueIsThere(TaskStatus expected)
     {
         var letValue = NewSource();
-        var pipes = PipesWith(() => letValue.Task);
+        var job = expected == TaskStatus.Faulted ? Task.FromException<int>(new InvalidOperationException()) : Job();
+        var pipes = PipesWith(() => letValue.Task, () => job);
 
         // Nothing interrupts the value, because its function does not take the token. So the pipe waits for it.
         if (expected == TaskStatus.Canceled)
@@ -92,7 +94,7 @@ public class StructuredConcurrencyLetValueTests : StructuredConcurrencyTestBase
     }
 
     [Fact]
-    public async Task FailuresThatThePipeDidNotGetTo_AreObserved()
+    public async Task FailuresThatThePipeDoesNotReport_AreObserved()
     {
         var message = Guid.NewGuid().ToString();
         var unobserved = 0;
@@ -127,8 +129,8 @@ public class StructuredConcurrencyLetValueTests : StructuredConcurrencyTestBase
                 1.Let(() => value.Task).Let(() => value.Task).I(_ => FailAsync()),
                 FailAsync().Let(() => value.Task).Let(() => value.Task).I((a, b, c) => a + b + c),
             ];
-            await AssertAllEnd(pipes, TaskStatus.Faulted);
             value.SetException(new InvalidOperationException(message));
+            await AssertAllEnd(pipes, TaskStatus.Faulted);
         }
     }
 }
