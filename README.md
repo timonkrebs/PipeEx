@@ -124,6 +124,9 @@ public Task<string> Categorize(int x) =>
                 .Else("basic");
 ```
 
+If a function returns a `ValueTask`, add `.AsTask()`, as in `o => channel.Writer.WriteAsync(o).AsTask()`. Without it,
+the pipe can continue before the function has finished.
+
 ### Result Chaining
 
 `PipeEx.ResultChaining` brings fluent, railway oriented method chaining (inspired by [OneOf.Chaining](https://github.com/andrewjpoole/OneOf.Chaining)) without any dependencies. Methods that can succeed or fail simply return a `Result<TSuccess, TFailure>` (or a `Task` of it) and can then be chained. A failure short-circuits the rest of the chain.
