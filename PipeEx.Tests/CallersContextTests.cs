@@ -1,4 +1,5 @@
 using PipeEx;
+using PipeEx.ConditionalExpressions;
 using PipeEx.StructuredConcurrency;
 
 namespace Consumer.Tests;
@@ -77,4 +78,29 @@ public class CallersContextTests : StructuredConcurrencyTestBase
 
         Assert.Same(actor, await Task.Factory.StartNew(Run, default, TaskCreationOptions.None, actor).Unwrap());
     }
+
+    [Fact]
+    public Task ConditionalExpressions() => AssertRunOnTheContext(functions: 46, here =>
+    [
+        Load(1).If(_ => { here(); return true; }, _ => { here(); return 1; }, _ => 2),
+        Load(1).If(_ => { here(); return true; }, _ => { here(); return Load(1); }, _ => Load(2)),
+        Load(1).If(_ => { here(); return false; }, _ => Load(1), _ => { here(); return 2; }),
+        Load(1).If(_ => { here(); return false; }, _ => 1, _ => { here(); return Load(2); }),
+        Load(1).If(_ => { here(); return true; }, 1, 2),
+        Load(1).If(_ => { here(); return true; }, _ => { here(); return 1; }).Else(2),
+        Load(1).If(_ => { here(); return true; }, _ => { here(); return Load(1); }).Else(2),
+        Load(1).If(_ => { here(); return false; }, 1).ElseIf(_ => { here(); return true; }, _ => { here(); return 2; }).Else(3),
+        Load(1).If(_ => { here(); return false; }, 1).ElseIf(_ => { here(); return true; }, _ => { here(); return Load(2); }).Else(3),
+        Load(1).If(_ => { here(); return false; }, 1).ElseIf(_ => { here(); return false; }, 2).Else(_ => { here(); return 3; }),
+        Load(1).If(_ => { here(); return false; }, 1).ElseIf(_ => { here(); return false; }, _ => throw new TimeoutException()).Else(_ => { here(); return Load(3); }),
+        Assert.ThrowsAsync<TimeoutException>(() => Load(1).If(_ => { here(); return false; }, 1).Else(_ => { here(); throw new TimeoutException(); })),
+        Load(1).When(_ => { here(); return true; }, _ => here()),
+        Load(1).When(_ => { here(); return true; }, _ => { here(); return Load(1); }),
+        Load(1).When(_ => { here(); return true; }, _ => { here(); return new ValueTask(Load(1)); }),
+        Load(1).When(_ => { here(); return false; }, _ => throw new TimeoutException()),
+        Load(1).Guard(_ => { here(); return true; }, _ => here()).Guard(_ => { here(); return true; }, _ => { here(); return Load(1); }),
+        Load(1).Guard(_ => { here(); return true; }, _ => { here(); return Load(1); }).Guard(_ => { here(); return false; }, _ => { }).Else(_ => here()),
+        Load(1).Guard(_ => { here(); return false; }, _ => throw new TimeoutException()).Else(_ => { here(); return new ValueTask<int>(Load(1)); }),
+        Load(1).Guard(_ => { here(); return true; }, _ => { }).Guard(_ => { here(); return false; }, _ => throw new TimeoutException()),
+    ]);
 }

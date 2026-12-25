@@ -1,392 +1,168 @@
 using System.ComponentModel;
+using System.Runtime.CompilerServices;
 
 namespace PipeEx.ConditionalExpressions;
 
 /// <summary>
-/// A set of extension methods which express conditional logic as fluent expressions.
-/// The two branch <c>If</c> overloads produce a value directly. The single branch <c>If</c> overloads start a
-/// lazily evaluated if / else if / else chain which is extended with any number of <c>ElseIf</c> branches and must be
-/// terminated with <c>Else</c>, which produces the final value. The first branch whose predicate returns true wins;
-/// predicates and transformations of later branches are not evaluated.
+/// If / else if / else as an expression. <c>If</c> with two branches returns the result. With one branch it starts a chain, which
+/// <c>ElseIf</c> continues and <c>Else</c> ends. The first branch whose condition holds wins, and nothing after it runs.
 /// </summary>
-public static class IfExpressions
+/// <remarks>
+/// If the source is a <see cref="Task{TResult}"/>, or if a function returns a task, the result is a task that ends after all of them.
+/// With C# 12, add <c>.AsTask()</c> to a <see cref="ValueTask{TResult}"/> that a function returns after a task. Otherwise nobody waits for it.
+/// </remarks>
+/// <example><code>score.If(s => s >= 90, "A").ElseIf(s => s >= 80, "B").Else(s => $"F ({s})")</code></example>
+public static partial class IfExpressions
 {
-    /// <summary>
-    /// Conditionally transforms the source object based on a predicate, providing alternative transformations for both true and false cases.
-    /// </summary>
-    /// <typeparam name="TSource">The type of the source object.</typeparam>
-    /// <typeparam name="TResult">The type of the result after transformation.</typeparam>
-    /// <param name="source">The source object.</param>
-    /// <param name="predicate">A function that evaluates the source object and returns a boolean. Must not be null.</param>
-    /// <param name="transform">The transformation function to apply if the <paramref name="predicate"/> is true. Must not be null.</param>
-    /// <param name="elseTransform">The transformation function to apply if the <paramref name="predicate"/> is false. Must not be null.</param>
-    /// <returns>The result of applying either <paramref name="transform"/> or <paramref name="elseTransform"/> based on the predicate.</returns>
+    // Some functions fit several overloads: after a task, _ => true and x => x is null fit the task as well as its result, and C# can also
+    // treat a function as a value. The priorities decide: first functions, then the overloads at the end that reject functions, then
+    // values, and each time the result of a task before the task itself. When and Guard do the same with a task and the result of a guard.
+    // C# 12 ignores the priorities and reports such calls as ambiguous.
+
+    /// <summary>Applies <paramref name="transform"/> if <paramref name="predicate"/> holds for the source, otherwise <paramref name="elseTransform"/>.</summary>
     public static TResult If<TSource, TResult>(this TSource source, Func<TSource, bool> predicate, Func<TSource, TResult> transform, Func<TSource, TResult> elseTransform)
         => predicate(source) ? transform(source) : elseTransform(source);
 
-    /// <summary>
-    /// Selects one of two values based on a predicate.
-    /// </summary>
-    /// <typeparam name="TSource">The type of the source object.</typeparam>
-    /// <typeparam name="TResult">The type of the result.</typeparam>
-    /// <param name="source">The source object.</param>
-    /// <param name="predicate">A function that evaluates the source object and returns a boolean. Must not be null.</param>
-    /// <param name="thenValue">The value to return if the <paramref name="predicate"/> is true.</param>
-    /// <param name="elseValue">The value to return if the <paramref name="predicate"/> is false.</param>
-    /// <returns>Either <paramref name="thenValue"/> or <paramref name="elseValue"/> based on the predicate.</returns>
-    public static TResult If<TSource, TResult>(this TSource source, Func<TSource, bool> predicate, TResult thenValue, TResult elseValue)
-        => predicate(source) ? thenValue : elseValue;
-
-    /// <summary>
-    /// Conditionally transforms the source object based on a predicate, providing asynchronous transformations for both true and false cases.
-    /// </summary>
-    /// <typeparam name="TSource">The type of the source object.</typeparam>
-    /// <typeparam name="TResult">The type of the result after transformation.</typeparam>
-    /// <param name="source">The source object.</param>
-    /// <param name="predicate">A function that evaluates the source object and returns a boolean. Must not be null.</param>
-    /// <param name="transform">The asynchronous transformation function to apply if the <paramref name="predicate"/> is true. Must not be null.</param>
-    /// <param name="elseTransform">The asynchronous transformation function to apply if the <paramref name="predicate"/> is false. Must not be null.</param>
-    /// <returns>A task containing the result of applying either <paramref name="transform"/> or <paramref name="elseTransform"/> based on the predicate.</returns>
+    /// <inheritdoc cref="If{TSource, TResult}(TSource, Func{TSource, bool}, Func{TSource, TResult}, Func{TSource, TResult})"/>
     public static async Task<TResult> If<TSource, TResult>(this TSource source, Func<TSource, bool> predicate, Func<TSource, Task<TResult>> transform, Func<TSource, Task<TResult>> elseTransform)
-        => predicate(source) ? await transform(source).ConfigureAwait(false) : await elseTransform(source).ConfigureAwait(false);
+        => await (predicate(source) ? transform(source) : elseTransform(source));
 
-    /// <summary>
-    /// Conditionally transforms the source object based on a predicate, providing an asynchronous transformation for the true case
-    /// and a synchronous transformation for the false case.
-    /// </summary>
-    /// <typeparam name="TSource">The type of the source object.</typeparam>
-    /// <typeparam name="TResult">The type of the result after transformation.</typeparam>
-    /// <param name="source">The source object.</param>
-    /// <param name="predicate">A function that evaluates the source object and returns a boolean. Must not be null.</param>
-    /// <param name="transform">The asynchronous transformation function to apply if the <paramref name="predicate"/> is true. Must not be null.</param>
-    /// <param name="elseTransform">The transformation function to apply if the <paramref name="predicate"/> is false. Must not be null.</param>
-    /// <returns>A task containing the result of applying either <paramref name="transform"/> or <paramref name="elseTransform"/> based on the predicate.</returns>
+    /// <inheritdoc cref="If{TSource, TResult}(TSource, Func{TSource, bool}, Func{TSource, TResult}, Func{TSource, TResult})"/>
     public static async Task<TResult> If<TSource, TResult>(this TSource source, Func<TSource, bool> predicate, Func<TSource, Task<TResult>> transform, Func<TSource, TResult> elseTransform)
-        => predicate(source) ? await transform(source).ConfigureAwait(false) : elseTransform(source);
+        => predicate(source) ? await transform(source) : elseTransform(source);
 
-    /// <summary>
-    /// Conditionally transforms the source object based on a predicate, providing a synchronous transformation for the true case
-    /// and an asynchronous transformation for the false case.
-    /// </summary>
-    /// <typeparam name="TSource">The type of the source object.</typeparam>
-    /// <typeparam name="TResult">The type of the result after transformation.</typeparam>
-    /// <param name="source">The source object.</param>
-    /// <param name="predicate">A function that evaluates the source object and returns a boolean. Must not be null.</param>
-    /// <param name="transform">The transformation function to apply if the <paramref name="predicate"/> is true. Must not be null.</param>
-    /// <param name="elseTransform">The asynchronous transformation function to apply if the <paramref name="predicate"/> is false. Must not be null.</param>
-    /// <returns>A task containing the result of applying either <paramref name="transform"/> or <paramref name="elseTransform"/> based on the predicate.</returns>
+    /// <inheritdoc cref="If{TSource, TResult}(TSource, Func{TSource, bool}, Func{TSource, TResult}, Func{TSource, TResult})"/>
     public static async Task<TResult> If<TSource, TResult>(this TSource source, Func<TSource, bool> predicate, Func<TSource, TResult> transform, Func<TSource, Task<TResult>> elseTransform)
-        => predicate(source) ? transform(source) : await elseTransform(source).ConfigureAwait(false);
+        => predicate(source) ? transform(source) : await elseTransform(source);
 
-    /// <summary>
-    /// Awaits the source task and conditionally transforms the result based on a predicate, providing alternative transformations for both true and false cases.
-    /// </summary>
-    /// <typeparam name="TSource">The type of the source object.</typeparam>
-    /// <typeparam name="TResult">The type of the result after transformation.</typeparam>
-    /// <param name="source">The task producing the source object.</param>
-    /// <param name="predicate">A function that evaluates the source object and returns a boolean. Must not be null.</param>
-    /// <param name="transform">The transformation function to apply if the <paramref name="predicate"/> is true. Must not be null.</param>
-    /// <param name="elseTransform">The transformation function to apply if the <paramref name="predicate"/> is false. Must not be null.</param>
-    /// <returns>A task containing the result of applying either <paramref name="transform"/> or <paramref name="elseTransform"/> based on the predicate.</returns>
+    /// <inheritdoc cref="If{TSource, TResult}(TSource, Func{TSource, bool}, Func{TSource, TResult}, Func{TSource, TResult})"/>
+    [OverloadResolutionPriority(1)]
     public static async Task<TResult> If<TSource, TResult>(this Task<TSource> source, Func<TSource, bool> predicate, Func<TSource, TResult> transform, Func<TSource, TResult> elseTransform)
-        => await Finished((await source.ConfigureAwait(false)).If(predicate, transform, elseTransform)).ConfigureAwait(false);
+        => await Finished((await source).If(predicate, transform, elseTransform));
 
-    /// <summary>
-    /// Awaits the source task and conditionally transforms the result based on a predicate, providing asynchronous transformations for both true and false cases.
-    /// </summary>
-    /// <typeparam name="TSource">The type of the source object.</typeparam>
-    /// <typeparam name="TResult">The type of the result after transformation.</typeparam>
-    /// <param name="source">The task producing the source object.</param>
-    /// <param name="predicate">A function that evaluates the source object and returns a boolean. Must not be null.</param>
-    /// <param name="transform">The asynchronous transformation function to apply if the <paramref name="predicate"/> is true. Must not be null.</param>
-    /// <param name="elseTransform">The asynchronous transformation function to apply if the <paramref name="predicate"/> is false. Must not be null.</param>
-    /// <returns>A task containing the result of applying either <paramref name="transform"/> or <paramref name="elseTransform"/> based on the predicate.</returns>
+    /// <inheritdoc cref="If{TSource, TResult}(TSource, Func{TSource, bool}, Func{TSource, TResult}, Func{TSource, TResult})"/>
+    [OverloadResolutionPriority(2)]
     public static async Task<TResult> If<TSource, TResult>(this Task<TSource> source, Func<TSource, bool> predicate, Func<TSource, Task<TResult>> transform, Func<TSource, Task<TResult>> elseTransform)
-        => await (await source.ConfigureAwait(false)).If(predicate, transform, elseTransform).ConfigureAwait(false);
+        => await (await source).If(predicate, transform, elseTransform);
 
-    /// <summary>
-    /// Awaits the source task and conditionally transforms the result based on a predicate, providing an asynchronous transformation for the true case
-    /// and a synchronous transformation for the false case.
-    /// </summary>
-    /// <typeparam name="TSource">The type of the source object.</typeparam>
-    /// <typeparam name="TResult">The type of the result after transformation.</typeparam>
-    /// <param name="source">The task producing the source object.</param>
-    /// <param name="predicate">A function that evaluates the source object and returns a boolean. Must not be null.</param>
-    /// <param name="transform">The asynchronous transformation function to apply if the <paramref name="predicate"/> is true. Must not be null.</param>
-    /// <param name="elseTransform">The transformation function to apply if the <paramref name="predicate"/> is false. Must not be null.</param>
-    /// <returns>A task containing the result of applying either <paramref name="transform"/> or <paramref name="elseTransform"/> based on the predicate.</returns>
+    /// <inheritdoc cref="If{TSource, TResult}(TSource, Func{TSource, bool}, Func{TSource, TResult}, Func{TSource, TResult})"/>
+    [OverloadResolutionPriority(1)]
     public static async Task<TResult> If<TSource, TResult>(this Task<TSource> source, Func<TSource, bool> predicate, Func<TSource, Task<TResult>> transform, Func<TSource, TResult> elseTransform)
-        => await (await source.ConfigureAwait(false)).If(predicate, transform, elseTransform).ConfigureAwait(false);
+        => await (await source).If(predicate, transform, elseTransform);
 
-    /// <summary>
-    /// Awaits the source task and conditionally transforms the result based on a predicate, providing a synchronous transformation for the true case
-    /// and an asynchronous transformation for the false case.
-    /// </summary>
-    /// <typeparam name="TSource">The type of the source object.</typeparam>
-    /// <typeparam name="TResult">The type of the result after transformation.</typeparam>
-    /// <param name="source">The task producing the source object.</param>
-    /// <param name="predicate">A function that evaluates the source object and returns a boolean. Must not be null.</param>
-    /// <param name="transform">The transformation function to apply if the <paramref name="predicate"/> is true. Must not be null.</param>
-    /// <param name="elseTransform">The asynchronous transformation function to apply if the <paramref name="predicate"/> is false. Must not be null.</param>
-    /// <returns>A task containing the result of applying either <paramref name="transform"/> or <paramref name="elseTransform"/> based on the predicate.</returns>
+    /// <inheritdoc cref="If{TSource, TResult}(TSource, Func{TSource, bool}, Func{TSource, TResult}, Func{TSource, TResult})"/>
+    [OverloadResolutionPriority(1)]
     public static async Task<TResult> If<TSource, TResult>(this Task<TSource> source, Func<TSource, bool> predicate, Func<TSource, TResult> transform, Func<TSource, Task<TResult>> elseTransform)
-        => await (await source.ConfigureAwait(false)).If(predicate, transform, elseTransform).ConfigureAwait(false);
+        => await (await source).If(predicate, transform, elseTransform);
 
-    /// <summary>
-    /// Awaits the source task and selects one of two values based on a predicate.
-    /// </summary>
-    /// <typeparam name="TSource">The type of the source object.</typeparam>
-    /// <typeparam name="TResult">The type of the result.</typeparam>
-    /// <param name="source">The task producing the source object.</param>
-    /// <param name="predicate">A function that evaluates the source object and returns a boolean. Must not be null.</param>
-    /// <param name="thenValue">The value to return if the <paramref name="predicate"/> is true.</param>
-    /// <param name="elseValue">The value to return if the <paramref name="predicate"/> is false.</param>
-    /// <returns>A task containing either <paramref name="thenValue"/> or <paramref name="elseValue"/> based on the predicate.</returns>
+    /// <summary>Returns <paramref name="thenValue"/> if <paramref name="predicate"/> holds for the source, otherwise <paramref name="elseValue"/>.</summary>
+    [OverloadResolutionPriority(-4)]
+    public static TResult If<TSource, TResult>(this TSource source, Func<TSource, bool> predicate, TResult thenValue, TResult elseValue)
+    {
+        ThrowIfFunction(thenValue);
+        ThrowIfFunction(elseValue);
+        return predicate(source) ? thenValue : elseValue;
+    }
+
+    /// <inheritdoc cref="If{TSource, TResult}(TSource, Func{TSource, bool}, TResult, TResult)"/>
+    [OverloadResolutionPriority(-3)]
     public static async Task<TResult> If<TSource, TResult>(this Task<TSource> source, Func<TSource, bool> predicate, TResult thenValue, TResult elseValue)
-        => (await source.ConfigureAwait(false)).If(predicate, thenValue, elseValue);
+        => (await source).If(predicate, thenValue, elseValue);
 
-    /// <summary>
-    /// Starts a value producing if / else if / else chain.
-    /// If the <paramref name="predicate"/> is true, the <paramref name="transform"/> is applied and later branches are skipped.
-    /// The chain must be terminated with <c>Else</c>.
-    /// </summary>
-    /// <typeparam name="TSource">The type of the source object.</typeparam>
-    /// <typeparam name="TResult">The type of the result produced by the chain.</typeparam>
-    /// <param name="source">The source object.</param>
-    /// <param name="predicate">A function that evaluates the source object and returns a boolean.</param>
-    /// <param name="transform">The transformation function to apply if the <paramref name="predicate"/> is true.</param>
-    /// <returns>An <see cref="IfExpression{TSource, TResult}"/> to be continued with <c>ElseIf</c> or terminated with <c>Else</c>.</returns>
+    /// <summary>Starts a chain with a branch that applies <paramref name="transform"/> if <paramref name="predicate"/> holds for the source.</summary>
     public static IfExpression<TSource, TResult> If<TSource, TResult>(this TSource source, Func<TSource, bool> predicate, Func<TSource, TResult> transform)
-        => predicate(source)
-            ? new IfExpression<TSource, TResult>(source, true, transform(source))
-            : new IfExpression<TSource, TResult>(source, false, default);
+        => predicate(source) ? new(source, transform(source)) : new(source);
 
-    /// <summary>
-    /// Starts a value producing if / else if / else chain with a constant branch value.
-    /// The chain must be terminated with <c>Else</c>.
-    /// </summary>
-    /// <typeparam name="TSource">The type of the source object.</typeparam>
-    /// <typeparam name="TResult">The type of the result produced by the chain.</typeparam>
-    /// <param name="source">The source object.</param>
-    /// <param name="predicate">A function that evaluates the source object and returns a boolean.</param>
-    /// <param name="value">The value the chain produces if the <paramref name="predicate"/> is true.</param>
-    /// <returns>An <see cref="IfExpression{TSource, TResult}"/> to be continued with <c>ElseIf</c> or terminated with <c>Else</c>.</returns>
-    public static IfExpression<TSource, TResult> If<TSource, TResult>(this TSource source, Func<TSource, bool> predicate, TResult value)
-        => predicate(source)
-            ? new IfExpression<TSource, TResult>(source, true, value)
-            : new IfExpression<TSource, TResult>(source, false, default);
-
-    /// <summary>
-    /// Starts a value producing if / else if / else chain with an asynchronous transformation.
-    /// The chain must be terminated with <c>Else</c>.
-    /// </summary>
-    /// <typeparam name="TSource">The type of the source object.</typeparam>
-    /// <typeparam name="TResult">The type of the result produced by the chain.</typeparam>
-    /// <param name="source">The source object.</param>
-    /// <param name="predicate">A function that evaluates the source object and returns a boolean.</param>
-    /// <param name="transform">The asynchronous transformation function to apply if the <paramref name="predicate"/> is true.</param>
-    /// <returns>A task containing an <see cref="IfExpression{TSource, TResult}"/> to be continued with <c>ElseIf</c> or terminated with <c>Else</c>.</returns>
+    /// <inheritdoc cref="If{TSource, TResult}(TSource, Func{TSource, bool}, Func{TSource, TResult})"/>
     public static async Task<IfExpression<TSource, TResult>> If<TSource, TResult>(this TSource source, Func<TSource, bool> predicate, Func<TSource, Task<TResult>> transform)
-        => predicate(source)
-            ? new IfExpression<TSource, TResult>(source, true, await transform(source).ConfigureAwait(false))
-            : new IfExpression<TSource, TResult>(source, false, default);
+        => predicate(source) ? new(source, await transform(source)) : new(source);
 
-    /// <summary>
-    /// Awaits the source task and starts a value producing if / else if / else chain on the result.
-    /// The chain must be terminated with <c>Else</c>.
-    /// </summary>
-    /// <typeparam name="TSource">The type of the source object.</typeparam>
-    /// <typeparam name="TResult">The type of the result produced by the chain.</typeparam>
-    /// <param name="source">The task producing the source object.</param>
-    /// <param name="predicate">A function that evaluates the source object and returns a boolean.</param>
-    /// <param name="transform">The transformation function to apply if the <paramref name="predicate"/> is true.</param>
-    /// <returns>A task containing an <see cref="IfExpression{TSource, TResult}"/> to be continued with <c>ElseIf</c> or terminated with <c>Else</c>.</returns>
+    /// <inheritdoc cref="If{TSource, TResult}(TSource, Func{TSource, bool}, Func{TSource, TResult})"/>
+    [OverloadResolutionPriority(1)]
     public static async Task<IfExpression<TSource, TResult>> If<TSource, TResult>(this Task<TSource> source, Func<TSource, bool> predicate, Func<TSource, TResult> transform)
-        => await Finished((await source.ConfigureAwait(false)).If(predicate, transform)).ConfigureAwait(false);
+        => await Finished((await source).If(predicate, transform));
 
-    /// <summary>
-    /// Awaits the source task and starts a value producing if / else if / else chain on the result, with an asynchronous transformation.
-    /// The chain must be terminated with <c>Else</c>.
-    /// </summary>
-    /// <typeparam name="TSource">The type of the source object.</typeparam>
-    /// <typeparam name="TResult">The type of the result produced by the chain.</typeparam>
-    /// <param name="source">The task producing the source object.</param>
-    /// <param name="predicate">A function that evaluates the source object and returns a boolean.</param>
-    /// <param name="transform">The asynchronous transformation function to apply if the <paramref name="predicate"/> is true.</param>
-    /// <returns>A task containing an <see cref="IfExpression{TSource, TResult}"/> to be continued with <c>ElseIf</c> or terminated with <c>Else</c>.</returns>
+    /// <inheritdoc cref="If{TSource, TResult}(TSource, Func{TSource, bool}, Func{TSource, TResult})"/>
+    [OverloadResolutionPriority(2)]
     public static async Task<IfExpression<TSource, TResult>> If<TSource, TResult>(this Task<TSource> source, Func<TSource, bool> predicate, Func<TSource, Task<TResult>> transform)
-        => await (await source.ConfigureAwait(false)).If(predicate, transform).ConfigureAwait(false);
+        => await (await source).If(predicate, transform);
 
-    /// <summary>
-    /// Awaits the source task and starts a value producing if / else if / else chain on the result, with a constant branch value.
-    /// The chain must be terminated with <c>Else</c>.
-    /// </summary>
-    /// <typeparam name="TSource">The type of the source object.</typeparam>
-    /// <typeparam name="TResult">The type of the result produced by the chain.</typeparam>
-    /// <param name="source">The task producing the source object.</param>
-    /// <param name="predicate">A function that evaluates the source object and returns a boolean.</param>
-    /// <param name="value">The value the chain produces if the <paramref name="predicate"/> is true.</param>
-    /// <returns>A task containing an <see cref="IfExpression{TSource, TResult}"/> to be continued with <c>ElseIf</c> or terminated with <c>Else</c>.</returns>
+    /// <summary>Starts a chain with a branch that returns <paramref name="value"/> if <paramref name="predicate"/> holds for the source.</summary>
+    [OverloadResolutionPriority(-4)]
+    public static IfExpression<TSource, TResult> If<TSource, TResult>(this TSource source, Func<TSource, bool> predicate, TResult value)
+    {
+        ThrowIfFunction(value);
+        return predicate(source) ? new(source, value) : new(source);
+    }
+
+    /// <inheritdoc cref="If{TSource, TResult}(TSource, Func{TSource, bool}, TResult)"/>
+    [OverloadResolutionPriority(-3)]
     public static async Task<IfExpression<TSource, TResult>> If<TSource, TResult>(this Task<TSource> source, Func<TSource, bool> predicate, TResult value)
-        => (await source.ConfigureAwait(false)).If(predicate, value);
+        => (await source).If(predicate, value);
 
-    /// <summary>
-    /// Adds a branch to the chain. The branch is only evaluated if no previous branch has matched.
-    /// </summary>
-    /// <typeparam name="TSource">The type of the source object.</typeparam>
-    /// <typeparam name="TResult">The type of the result produced by the chain.</typeparam>
-    /// <param name="source">The chain built so far.</param>
-    /// <param name="predicate">A function that evaluates the source object and returns a boolean.</param>
-    /// <param name="transform">The transformation function to apply if the <paramref name="predicate"/> is true.</param>
-    /// <returns>An <see cref="IfExpression{TSource, TResult}"/> to be continued with <c>ElseIf</c> or terminated with <c>Else</c>.</returns>
+    /// <summary>Adds a branch for the case that <paramref name="predicate"/> holds for the source, but no condition before it.</summary>
     public static IfExpression<TSource, TResult> ElseIf<TSource, TResult>(this IfExpression<TSource, TResult> source, Func<TSource, bool> predicate, Func<TSource, TResult> transform)
-        => source.IsMatched || !predicate(source.Source)
-            ? source
-            : new IfExpression<TSource, TResult>(source.Source, true, transform(source.Source));
+        => source.IsMatched || !predicate(source.Source) ? source : new(source.Source, transform(source.Source));
 
-    /// <summary>
-    /// Adds a branch with a constant value to the chain. The branch is only evaluated if no previous branch has matched.
-    /// </summary>
-    /// <typeparam name="TSource">The type of the source object.</typeparam>
-    /// <typeparam name="TResult">The type of the result produced by the chain.</typeparam>
-    /// <param name="source">The chain built so far.</param>
-    /// <param name="predicate">A function that evaluates the source object and returns a boolean.</param>
-    /// <param name="value">The value the chain produces if the <paramref name="predicate"/> is true.</param>
-    /// <returns>An <see cref="IfExpression{TSource, TResult}"/> to be continued with <c>ElseIf</c> or terminated with <c>Else</c>.</returns>
-    public static IfExpression<TSource, TResult> ElseIf<TSource, TResult>(this IfExpression<TSource, TResult> source, Func<TSource, bool> predicate, TResult value)
-        => source.IsMatched || !predicate(source.Source)
-            ? source
-            : new IfExpression<TSource, TResult>(source.Source, true, value);
-
-    /// <summary>
-    /// Adds a branch with an asynchronous transformation to the chain. The branch is only evaluated if no previous branch has matched.
-    /// </summary>
-    /// <typeparam name="TSource">The type of the source object.</typeparam>
-    /// <typeparam name="TResult">The type of the result produced by the chain.</typeparam>
-    /// <param name="source">The chain built so far.</param>
-    /// <param name="predicate">A function that evaluates the source object and returns a boolean.</param>
-    /// <param name="transform">The asynchronous transformation function to apply if the <paramref name="predicate"/> is true.</param>
-    /// <returns>A task containing an <see cref="IfExpression{TSource, TResult}"/> to be continued with <c>ElseIf</c> or terminated with <c>Else</c>.</returns>
+    /// <inheritdoc cref="ElseIf{TSource, TResult}(IfExpression{TSource, TResult}, Func{TSource, bool}, Func{TSource, TResult})"/>
     public static async Task<IfExpression<TSource, TResult>> ElseIf<TSource, TResult>(this IfExpression<TSource, TResult> source, Func<TSource, bool> predicate, Func<TSource, Task<TResult>> transform)
-        => source.IsMatched || !predicate(source.Source)
-            ? source
-            : new IfExpression<TSource, TResult>(source.Source, true, await transform(source.Source).ConfigureAwait(false));
+        => source.IsMatched || !predicate(source.Source) ? source : new(source.Source, await transform(source.Source));
 
-    /// <summary>
-    /// Awaits the chain built so far and adds a branch. The branch is only evaluated if no previous branch has matched.
-    /// </summary>
-    /// <typeparam name="TSource">The type of the source object.</typeparam>
-    /// <typeparam name="TResult">The type of the result produced by the chain.</typeparam>
-    /// <param name="source">The task producing the chain built so far.</param>
-    /// <param name="predicate">A function that evaluates the source object and returns a boolean.</param>
-    /// <param name="transform">The transformation function to apply if the <paramref name="predicate"/> is true.</param>
-    /// <returns>A task containing an <see cref="IfExpression{TSource, TResult}"/> to be continued with <c>ElseIf</c> or terminated with <c>Else</c>.</returns>
+    /// <inheritdoc cref="ElseIf{TSource, TResult}(IfExpression{TSource, TResult}, Func{TSource, bool}, Func{TSource, TResult})"/>
+    public static IfExpression<TSource, TResult> ElseIf<TSource, TResult>(this IfExpression<TSource, TResult> source, Func<TSource, bool> predicate, TResult value)
+    {
+        ThrowIfFunction(value);
+        return source.IsMatched || !predicate(source.Source) ? source : new(source.Source, value);
+    }
+
+    /// <inheritdoc cref="ElseIf{TSource, TResult}(IfExpression{TSource, TResult}, Func{TSource, bool}, Func{TSource, TResult})"/>
     public static async Task<IfExpression<TSource, TResult>> ElseIf<TSource, TResult>(this Task<IfExpression<TSource, TResult>> source, Func<TSource, bool> predicate, Func<TSource, TResult> transform)
-        => await Finished((await source.ConfigureAwait(false)).ElseIf(predicate, transform)).ConfigureAwait(false);
+        => await Finished((await source).ElseIf(predicate, transform));
 
-    /// <summary>
-    /// Awaits the chain built so far and adds a branch with an asynchronous transformation. The branch is only evaluated if no previous branch has matched.
-    /// </summary>
-    /// <typeparam name="TSource">The type of the source object.</typeparam>
-    /// <typeparam name="TResult">The type of the result produced by the chain.</typeparam>
-    /// <param name="source">The task producing the chain built so far.</param>
-    /// <param name="predicate">A function that evaluates the source object and returns a boolean.</param>
-    /// <param name="transform">The asynchronous transformation function to apply if the <paramref name="predicate"/> is true.</param>
-    /// <returns>A task containing an <see cref="IfExpression{TSource, TResult}"/> to be continued with <c>ElseIf</c> or terminated with <c>Else</c>.</returns>
+    /// <inheritdoc cref="ElseIf{TSource, TResult}(IfExpression{TSource, TResult}, Func{TSource, bool}, Func{TSource, TResult})"/>
     public static async Task<IfExpression<TSource, TResult>> ElseIf<TSource, TResult>(this Task<IfExpression<TSource, TResult>> source, Func<TSource, bool> predicate, Func<TSource, Task<TResult>> transform)
-        => await (await source.ConfigureAwait(false)).ElseIf(predicate, transform).ConfigureAwait(false);
+        => await (await source).ElseIf(predicate, transform);
 
-    /// <summary>
-    /// Awaits the chain built so far and adds a branch with a constant value. The branch is only evaluated if no previous branch has matched.
-    /// </summary>
-    /// <typeparam name="TSource">The type of the source object.</typeparam>
-    /// <typeparam name="TResult">The type of the result produced by the chain.</typeparam>
-    /// <param name="source">The task producing the chain built so far.</param>
-    /// <param name="predicate">A function that evaluates the source object and returns a boolean.</param>
-    /// <param name="value">The value the chain produces if the <paramref name="predicate"/> is true.</param>
-    /// <returns>A task containing an <see cref="IfExpression{TSource, TResult}"/> to be continued with <c>ElseIf</c> or terminated with <c>Else</c>.</returns>
+    /// <inheritdoc cref="ElseIf{TSource, TResult}(IfExpression{TSource, TResult}, Func{TSource, bool}, Func{TSource, TResult})"/>
     public static async Task<IfExpression<TSource, TResult>> ElseIf<TSource, TResult>(this Task<IfExpression<TSource, TResult>> source, Func<TSource, bool> predicate, TResult value)
-        => (await source.ConfigureAwait(false)).ElseIf(predicate, value);
+        => (await source).ElseIf(predicate, value);
 
-    /// <summary>
-    /// Terminates the chain and produces the final value.
-    /// If a previous branch matched, its result is returned; otherwise <paramref name="elseTransform"/> is applied.
-    /// </summary>
-    /// <typeparam name="TSource">The type of the source object.</typeparam>
-    /// <typeparam name="TResult">The type of the result produced by the chain.</typeparam>
-    /// <param name="source">The chain built so far.</param>
-    /// <param name="elseTransform">The transformation function to apply if no previous branch matched.</param>
-    /// <returns>The result of the first matching branch, or of <paramref name="elseTransform"/> if no branch matched.</returns>
+    /// <summary>Ends the chain. Returns the result of the branch that has matched or, if none has, applies <paramref name="elseTransform"/>.</summary>
     public static TResult Else<TSource, TResult>(this IfExpression<TSource, TResult> source, Func<TSource, TResult> elseTransform)
         => source.IsMatched ? source.Result! : elseTransform(source.Source);
 
-    /// <summary>
-    /// Terminates the chain and produces the final value.
-    /// If a previous branch matched, its result is returned; otherwise <paramref name="value"/> is returned.
-    /// </summary>
-    /// <typeparam name="TSource">The type of the source object.</typeparam>
-    /// <typeparam name="TResult">The type of the result produced by the chain.</typeparam>
-    /// <param name="source">The chain built so far.</param>
-    /// <param name="value">The value to return if no previous branch matched.</param>
-    /// <returns>The result of the first matching branch, or <paramref name="value"/> if no branch matched.</returns>
-    public static TResult Else<TSource, TResult>(this IfExpression<TSource, TResult> source, TResult value)
-        => source.IsMatched ? source.Result! : value;
-
-    /// <summary>
-    /// Terminates the chain and produces the final value, applying an asynchronous transformation if no previous branch matched.
-    /// </summary>
-    /// <typeparam name="TSource">The type of the source object.</typeparam>
-    /// <typeparam name="TResult">The type of the result produced by the chain.</typeparam>
-    /// <param name="source">The chain built so far.</param>
-    /// <param name="elseTransform">The asynchronous transformation function to apply if no previous branch matched.</param>
-    /// <returns>A task containing the result of the first matching branch, or of <paramref name="elseTransform"/> if no branch matched.</returns>
+    /// <inheritdoc cref="Else{TSource, TResult}(IfExpression{TSource, TResult}, Func{TSource, TResult})"/>
     public static async Task<TResult> Else<TSource, TResult>(this IfExpression<TSource, TResult> source, Func<TSource, Task<TResult>> elseTransform)
-        => source.IsMatched ? source.Result! : await elseTransform(source.Source).ConfigureAwait(false);
+        => source.IsMatched ? source.Result! : await elseTransform(source.Source);
 
-    /// <summary>
-    /// Awaits the chain built so far, terminates it and produces the final value.
-    /// </summary>
-    /// <typeparam name="TSource">The type of the source object.</typeparam>
-    /// <typeparam name="TResult">The type of the result produced by the chain.</typeparam>
-    /// <param name="source">The task producing the chain built so far.</param>
-    /// <param name="elseTransform">The transformation function to apply if no previous branch matched.</param>
-    /// <returns>A task containing the result of the first matching branch, or of <paramref name="elseTransform"/> if no branch matched.</returns>
+    /// <summary>Ends the chain. Returns the result of the branch that has matched or, if none has, <paramref name="value"/>.</summary>
+    public static TResult Else<TSource, TResult>(this IfExpression<TSource, TResult> source, TResult value)
+    {
+        ThrowIfFunction(value);
+        return source.IsMatched ? source.Result! : value;
+    }
+
+    /// <inheritdoc cref="Else{TSource, TResult}(IfExpression{TSource, TResult}, Func{TSource, TResult})"/>
     public static async Task<TResult> Else<TSource, TResult>(this Task<IfExpression<TSource, TResult>> source, Func<TSource, TResult> elseTransform)
-        => await Finished((await source.ConfigureAwait(false)).Else(elseTransform)).ConfigureAwait(false);
+        => await Finished((await source).Else(elseTransform));
 
-    /// <summary>
-    /// Awaits the chain built so far, terminates it and produces the final value, applying an asynchronous transformation if no previous branch matched.
-    /// </summary>
-    /// <typeparam name="TSource">The type of the source object.</typeparam>
-    /// <typeparam name="TResult">The type of the result produced by the chain.</typeparam>
-    /// <param name="source">The task producing the chain built so far.</param>
-    /// <param name="elseTransform">The asynchronous transformation function to apply if no previous branch matched.</param>
-    /// <returns>A task containing the result of the first matching branch, or of <paramref name="elseTransform"/> if no branch matched.</returns>
+    /// <inheritdoc cref="Else{TSource, TResult}(IfExpression{TSource, TResult}, Func{TSource, TResult})"/>
     public static async Task<TResult> Else<TSource, TResult>(this Task<IfExpression<TSource, TResult>> source, Func<TSource, Task<TResult>> elseTransform)
-        => await (await source.ConfigureAwait(false)).Else(elseTransform).ConfigureAwait(false);
+        => await (await source).Else(elseTransform);
 
-    /// <summary>
-    /// Awaits the chain built so far, terminates it and produces the final value.
-    /// If a previous branch matched, its result is returned; otherwise <paramref name="value"/> is returned.
-    /// </summary>
-    /// <typeparam name="TSource">The type of the source object.</typeparam>
-    /// <typeparam name="TResult">The type of the result produced by the chain.</typeparam>
-    /// <param name="source">The task producing the chain built so far.</param>
-    /// <param name="value">The value to return if no previous branch matched.</param>
-    /// <returns>A task containing the result of the first matching branch, or <paramref name="value"/> if no branch matched.</returns>
+    /// <inheritdoc cref="Else{TSource, TResult}(IfExpression{TSource, TResult}, TResult)"/>
     public static async Task<TResult> Else<TSource, TResult>(this Task<IfExpression<TSource, TResult>> source, TResult value)
-        => (await source.ConfigureAwait(false)).Else(value);
+        => (await source).Else(value);
 
-    // After a task, the caller awaits the whole expression, but not a plain Task or ValueTask that a function returned.
-    // So wait for it here.
+    // After a task, the caller awaits the whole expression, but not a plain Task or ValueTask that a function has returned. So wait for it here.
     private static async ValueTask<TResult> Finished<TResult>(TResult result)
     {
         if (result is Task task)
-            await task.ConfigureAwait(false);
+            await task;
         else if (result is ValueTask valueTask)
         {
             // It can only be awaited once, so what follows gets another one that has already ended.
-            await valueTask.ConfigureAwait(false);
+            await valueTask;
             return (TResult)(object)default(ValueTask);
         }
         return result;
@@ -394,81 +170,95 @@ public static class IfExpressions
 
     private static async ValueTask<IfExpression<TSource, TResult>> Finished<TSource, TResult>(IfExpression<TSource, TResult> expression)
     {
-        expression.Result = await Finished(expression.Result).ConfigureAwait(false);
+        expression.Result = await Finished(expression.Result);
         return expression;
     }
 
-    // C# can also treat a function as a constant value. Without these overloads, If would accept the functions below as
-    // such: the call would compile, but the function would never run.
+    /// <inheritdoc cref="ElseIf{TSource, TResult}(IfExpression{TSource, TResult}, Func{TSource, bool}, Func{TSource, TResult})"/>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public static IfExpression<TSource, TResult> ElseIf<TSource, TResult>(this IfExpression<TSource, TResult> source, Func<TSource, bool> predicate, Throws<TSource, TResult> transform)
+        => source.IsMatched || !predicate(source.Source) ? source : new(source.Source, transform(source.Source));
+
+    /// <inheritdoc cref="ElseIf{TSource, TResult}(IfExpression{TSource, TResult}, Func{TSource, bool}, Func{TSource, TResult})"/>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public static async Task<IfExpression<TSource, TResult>> ElseIf<TSource, TResult>(this Task<IfExpression<TSource, TResult>> source, Func<TSource, bool> predicate, Throws<TSource, TResult> transform)
+        => (await source).ElseIf(predicate, transform);
+
+    /// <inheritdoc cref="Else{TSource, TResult}(IfExpression{TSource, TResult}, Func{TSource, TResult})"/>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public static TResult Else<TSource, TResult>(this IfExpression<TSource, TResult> source, Throws<TSource, TResult> elseTransform)
+        => source.IsMatched ? source.Result! : elseTransform(source.Source);
+
+    /// <inheritdoc cref="Else{TSource, TResult}(IfExpression{TSource, TResult}, Func{TSource, TResult})"/>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public static async Task<TResult> Else<TSource, TResult>(this Task<IfExpression<TSource, TResult>> source, Throws<TSource, TResult> elseTransform)
+        => (await source).Else(elseTransform);
+
+    // C# would take a function that does not fit the overloads above as a value: the call would compile, but the function would never run.
+    // The overloads below turn such calls into errors. They cannot see a function that C# takes as an object. ThrowIfFunction finds it at run
+    // time, in all values of a call and not only in the one that is needed, so that the first call shows the mistake.
     private const string NoResult = "If would never run this function, because it has no result. Use When instead, or Guard if an Else follows.";
     private const string NoCommonResult = "If needs two functions with the same type of result. To run functions without a result, use Guard(...).Else(...).";
-    private const string NoParameter = "If would never run this function, because it takes no parameter. Write _ => ... instead.";
+    private const string NeverRuns = "If would never run this function. A branch takes the value as its only parameter and returns a result: x => ... "
+        + "Two branches need two functions or two values.";
 
-    [Obsolete(NoResult, true), EditorBrowsable(EditorBrowsableState.Never)]
+    private static void ThrowIfFunction<TResult>(TResult value)
+    {
+        if (value is Delegate && !typeof(TResult).IsAssignableTo(typeof(Delegate)))
+            throw new ArgumentException(NeverRuns);
+    }
+
+    /// <summary>Rejects a function without a result.</summary>
+    [OverloadResolutionPriority(-2), Obsolete(NoResult, true), EditorBrowsable(EditorBrowsableState.Never)]
     public static void If<TSource>(this TSource source, Func<TSource, bool> predicate, Action<TSource> value)
         => throw new NotSupportedException(NoResult);
 
-    [Obsolete(NoCommonResult, true), EditorBrowsable(EditorBrowsableState.Never)]
-    public static void If<TSource>(this TSource source, Func<TSource, bool> predicate, Action<TSource> thenValue, Action<TSource> elseValue)
-        => throw new NotSupportedException(NoCommonResult);
-
-    [Obsolete(NoParameter, true), EditorBrowsable(EditorBrowsableState.Never)]
-    public static void If<TSource>(this TSource source, Func<TSource, bool> predicate, Action value)
-        => throw new NotSupportedException(NoParameter);
-
-    [Obsolete(NoParameter, true), EditorBrowsable(EditorBrowsableState.Never)]
-    public static void If<TSource>(this TSource source, Func<TSource, bool> predicate, Action thenValue, Action elseValue)
-        => throw new NotSupportedException(NoParameter);
-
-    [Obsolete(NoParameter, true), EditorBrowsable(EditorBrowsableState.Never)]
-    public static void If<TSource, TResult>(this TSource source, Func<TSource, bool> predicate, Func<TResult> value)
-        => throw new NotSupportedException(NoParameter);
-
-    [Obsolete(NoParameter, true), EditorBrowsable(EditorBrowsableState.Never)]
-    public static void If<TSource, TResult>(this TSource source, Func<TSource, bool> predicate, Func<TResult> thenValue, Func<TResult> elseValue)
-        => throw new NotSupportedException(NoParameter);
-
-    [Obsolete(NoResult, true), EditorBrowsable(EditorBrowsableState.Never)]
+    /// <summary>Rejects a function without a result.</summary>
+    [OverloadResolutionPriority(-1), Obsolete(NoResult, true), EditorBrowsable(EditorBrowsableState.Never)]
     public static void If<TSource>(this Task<TSource> source, Func<TSource, bool> predicate, Action<TSource> value)
         => throw new NotSupportedException(NoResult);
 
-    [Obsolete(NoCommonResult, true), EditorBrowsable(EditorBrowsableState.Never)]
+    /// <summary>Rejects functions without a common type of result.</summary>
+    [OverloadResolutionPriority(-2), Obsolete(NoCommonResult, true), EditorBrowsable(EditorBrowsableState.Never)]
+    public static void If<TSource>(this TSource source, Func<TSource, bool> predicate, Action<TSource> thenValue, Action<TSource> elseValue)
+        => throw new NotSupportedException(NoCommonResult);
+
+    /// <summary>Rejects functions without a common type of result.</summary>
+    [OverloadResolutionPriority(-1), Obsolete(NoCommonResult, true), EditorBrowsable(EditorBrowsableState.Never)]
     public static void If<TSource>(this Task<TSource> source, Func<TSource, bool> predicate, Action<TSource> thenValue, Action<TSource> elseValue)
         => throw new NotSupportedException(NoCommonResult);
 
-    [Obsolete(NoParameter, true), EditorBrowsable(EditorBrowsableState.Never)]
-    public static void If<TSource>(this Task<TSource> source, Func<TSource, bool> predicate, Action value)
-        => throw new NotSupportedException(NoParameter);
+    // C# does not tell methods apart by their constraints, so the type parameters are in the other order. C# 12 reports these calls as
+    // ambiguous, but its message contains the name TNeverRuns.
 
-    [Obsolete(NoParameter, true), EditorBrowsable(EditorBrowsableState.Never)]
-    public static void If<TSource>(this Task<TSource> source, Func<TSource, bool> predicate, Action thenValue, Action elseValue)
-        => throw new NotSupportedException(NoParameter);
+    /// <summary>Rejects every other function.</summary>
+    [OverloadResolutionPriority(-2), Obsolete(NeverRuns, true), EditorBrowsable(EditorBrowsableState.Never)]
+    public static void If<TNeverRuns, TSource>(this TSource source, Func<TSource, bool> predicate, TNeverRuns value) where TNeverRuns : Delegate
+        => throw new NotSupportedException(NeverRuns);
 
-    [Obsolete(NoParameter, true), EditorBrowsable(EditorBrowsableState.Never)]
-    public static void If<TSource, TResult>(this Task<TSource> source, Func<TSource, bool> predicate, Func<TResult> value)
-        => throw new NotSupportedException(NoParameter);
+    /// <summary>Rejects every other function.</summary>
+    [OverloadResolutionPriority(-1), Obsolete(NeverRuns, true), EditorBrowsable(EditorBrowsableState.Never)]
+    public static void If<TNeverRuns, TSource>(this Task<TSource> source, Func<TSource, bool> predicate, TNeverRuns value) where TNeverRuns : Delegate
+        => throw new NotSupportedException(NeverRuns);
 
-    [Obsolete(NoParameter, true), EditorBrowsable(EditorBrowsableState.Never)]
-    public static void If<TSource, TResult>(this Task<TSource> source, Func<TSource, bool> predicate, Func<TResult> thenValue, Func<TResult> elseValue)
-        => throw new NotSupportedException(NoParameter);
+    /// <summary>Rejects all other functions.</summary>
+    [OverloadResolutionPriority(-2), Obsolete(NeverRuns, true), EditorBrowsable(EditorBrowsableState.Never)]
+    public static void If<TNeverRuns, TSource>(this TSource source, Func<TSource, bool> predicate, TNeverRuns thenValue, TNeverRuns elseValue) where TNeverRuns : Delegate
+        => throw new NotSupportedException(NeverRuns);
+
+    /// <summary>Rejects all other functions.</summary>
+    [OverloadResolutionPriority(-1), Obsolete(NeverRuns, true), EditorBrowsable(EditorBrowsableState.Never)]
+    public static void If<TNeverRuns, TSource>(this Task<TSource> source, Func<TSource, bool> predicate, TNeverRuns thenValue, TNeverRuns elseValue) where TNeverRuns : Delegate
+        => throw new NotSupportedException(NeverRuns);
 }
 
-/// <summary>
-/// Represents a value producing if / else if / else chain in progress. Created by <c>If</c>, continued with <c>ElseIf</c>
-/// and terminated with <c>Else</c>, which unwraps the final value.
-/// </summary>
-/// <typeparam name="TSource">The type of the source object.</typeparam>
-/// <typeparam name="TResult">The type of the result produced by the chain.</typeparam>
+/// <summary>A chain of branches that <c>If</c> has started. <c>Else</c> ends it and returns the result.</summary>
 public sealed class IfExpression<TSource, TResult>
 {
-    internal IfExpression(TSource source, bool isMatched, TResult? result)
-    {
-        Source = source;
-        IsMatched = isMatched;
-        Result = result;
-    }
+    internal IfExpression(TSource source) => Source = source;
+    internal IfExpression(TSource source, TResult result) => (Source, Result, IsMatched) = (source, result, true);
 
     internal TSource Source { get; }
-    internal bool IsMatched { get; }
     internal TResult? Result { get; set; }
+    internal bool IsMatched { get; }
 }
