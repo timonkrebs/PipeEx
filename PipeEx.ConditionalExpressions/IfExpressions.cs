@@ -89,7 +89,7 @@ public static class IfExpressions
     /// <param name="elseTransform">The transformation function to apply if the <paramref name="predicate"/> is false. Must not be null.</param>
     /// <returns>A task containing the result of applying either <paramref name="transform"/> or <paramref name="elseTransform"/> based on the predicate.</returns>
     public static async Task<TResult> If<TSource, TResult>(this Task<TSource> source, Func<TSource, bool> predicate, Func<TSource, TResult> transform, Func<TSource, TResult> elseTransform)
-        => (await source.ConfigureAwait(false)).If(predicate, transform, elseTransform);
+        => await Finished((await source.ConfigureAwait(false)).If(predicate, transform, elseTransform)).ConfigureAwait(false);
 
     /// <summary>
     /// Awaits the source task and conditionally transforms the result based on a predicate, providing asynchronous transformations for both true and false cases.
@@ -202,7 +202,7 @@ public static class IfExpressions
     /// <param name="transform">The transformation function to apply if the <paramref name="predicate"/> is true.</param>
     /// <returns>A task containing an <see cref="IfExpression{TSource, TResult}"/> to be continued with <c>ElseIf</c> or terminated with <c>Else</c>.</returns>
     public static async Task<IfExpression<TSource, TResult>> If<TSource, TResult>(this Task<TSource> source, Func<TSource, bool> predicate, Func<TSource, TResult> transform)
-        => (await source.ConfigureAwait(false)).If(predicate, transform);
+        => await Finished((await source.ConfigureAwait(false)).If(predicate, transform)).ConfigureAwait(false);
 
     /// <summary>
     /// Awaits the source task and starts a value producing if / else if / else chain on the result, with an asynchronous transformation.
@@ -282,7 +282,7 @@ public static class IfExpressions
     /// <param name="transform">The transformation function to apply if the <paramref name="predicate"/> is true.</param>
     /// <returns>A task containing an <see cref="IfExpression{TSource, TResult}"/> to be continued with <c>ElseIf</c> or terminated with <c>Else</c>.</returns>
     public static async Task<IfExpression<TSource, TResult>> ElseIf<TSource, TResult>(this Task<IfExpression<TSource, TResult>> source, Func<TSource, bool> predicate, Func<TSource, TResult> transform)
-        => (await source.ConfigureAwait(false)).ElseIf(predicate, transform);
+        => await Finished((await source.ConfigureAwait(false)).ElseIf(predicate, transform)).ConfigureAwait(false);
 
     /// <summary>
     /// Awaits the chain built so far and adds a branch with an asynchronous transformation. The branch is only evaluated if no previous branch has matched.
@@ -352,7 +352,7 @@ public static class IfExpressions
     /// <param name="elseTransform">The transformation function to apply if no previous branch matched.</param>
     /// <returns>A task containing the result of the first matching branch, or of <paramref name="elseTransform"/> if no branch matched.</returns>
     public static async Task<TResult> Else<TSource, TResult>(this Task<IfExpression<TSource, TResult>> source, Func<TSource, TResult> elseTransform)
-        => (await source.ConfigureAwait(false)).Else(elseTransform);
+        => await Finished((await source.ConfigureAwait(false)).Else(elseTransform)).ConfigureAwait(false);
 
     /// <summary>
     /// Awaits the chain built so far, terminates it and produces the final value, applying an asynchronous transformation if no previous branch matched.
@@ -376,6 +376,20 @@ public static class IfExpressions
     /// <returns>A task containing the result of the first matching branch, or <paramref name="value"/> if no branch matched.</returns>
     public static async Task<TResult> Else<TSource, TResult>(this Task<IfExpression<TSource, TResult>> source, TResult value)
         => (await source.ConfigureAwait(false)).Else(value);
+
+    // After a task, the caller awaits the whole expression, but not a plain Task that a function returned. So wait for it here.
+    private static async ValueTask<TResult> Finished<TResult>(TResult result)
+    {
+        if (result is Task task)
+            await task.ConfigureAwait(false);
+        return result;
+    }
+
+    private static async ValueTask<IfExpression<TSource, TResult>> Finished<TSource, TResult>(IfExpression<TSource, TResult> expression)
+    {
+        await Finished(expression.Result).ConfigureAwait(false);
+        return expression;
+    }
 
     // C# can also treat a function as a constant value. Without these overloads, If would accept the functions below as
     // such: the call would compile, but the function would never run.
