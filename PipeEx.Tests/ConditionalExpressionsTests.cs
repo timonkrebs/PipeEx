@@ -166,6 +166,33 @@ public class IfExpressionsAsyncTests
     .Assert(result => Assert.Equal(7, result));
 }
 
+// The functions here return a Task without a result.
+public class IfExpressionsPlainTaskTests
+{
+    private static readonly Func<Task<int>, Func<int, Task>, Task>[] Forms =
+    [
+        (source, save) => source.If(x => x <= 2, save),
+        (source, save) => source.If(x => x <= 2, save, NotExpected),
+        (source, save) => source.If(x => x > 2, NotExpected, save),
+        (source, save) => source.If(x => x > 2, NotExpected).ElseIf(x => x <= 2, save),
+        (source, save) => source.If(x => x > 2, NotExpected).Else(save),
+    ];
+
+    private static Task NotExpected(int x) => throw new InvalidOperationException("The wrong branch runs.");
+
+    [Fact]
+    public Task Test_If_TaskSource_WaitsForPlainTask() => Assert.AllAsync(Forms, async form =>
+    {
+        var finished = false;
+        await form(Task.FromResult(1), async _ => { await Task.Delay(20); finished = true; });
+        Assert.True(finished);
+    });
+
+    [Fact]
+    public Task Test_If_TaskSource_ReportsFailureOfPlainTask() => Assert.AllAsync(Forms, form =>
+        Assert.ThrowsAsync<TimeoutException>(() => form(Task.FromResult(1), async _ => { await Task.Yield(); throw new TimeoutException(); })));
+}
+
 public class WhenExpressionsAsyncTests
 {
     [Fact]
