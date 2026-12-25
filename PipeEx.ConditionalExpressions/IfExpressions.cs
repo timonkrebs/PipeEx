@@ -377,17 +377,24 @@ public static class IfExpressions
     public static async Task<TResult> Else<TSource, TResult>(this Task<IfExpression<TSource, TResult>> source, TResult value)
         => (await source.ConfigureAwait(false)).Else(value);
 
-    // After a task, the caller awaits the whole expression, but not a plain Task that a function returned. So wait for it here.
+    // After a task, the caller awaits the whole expression, but not a plain Task or ValueTask that a function returned.
+    // So wait for it here.
     private static async ValueTask<TResult> Finished<TResult>(TResult result)
     {
         if (result is Task task)
             await task.ConfigureAwait(false);
+        else if (result is ValueTask valueTask)
+        {
+            // It can only be awaited once, so what follows gets another one that has already ended.
+            await valueTask.ConfigureAwait(false);
+            return (TResult)(object)default(ValueTask);
+        }
         return result;
     }
 
     private static async ValueTask<IfExpression<TSource, TResult>> Finished<TSource, TResult>(IfExpression<TSource, TResult> expression)
     {
-        await Finished(expression.Result).ConfigureAwait(false);
+        expression.Result = await Finished(expression.Result).ConfigureAwait(false);
         return expression;
     }
 
@@ -463,5 +470,5 @@ public sealed class IfExpression<TSource, TResult>
 
     internal TSource Source { get; }
     internal bool IsMatched { get; }
-    internal TResult? Result { get; }
+    internal TResult? Result { get; set; }
 }

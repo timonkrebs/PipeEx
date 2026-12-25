@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using PipeEx.ConditionalExpressions;
 
 using static BunsenBurner.ArrangeActAssert;
@@ -166,31 +167,46 @@ public class IfExpressionsAsyncTests
     .Assert(result => Assert.Equal(7, result));
 }
 
-// The functions here return a Task without a result.
+// The functions here return a Task or ValueTask without a result.
 public class IfExpressionsPlainTaskTests
 {
-    private static readonly Func<Task<int>, Func<int, Task>, Task>[] Forms =
-    [
-        (source, save) => source.If(x => x <= 2, save),
-        (source, save) => source.If(x => x <= 2, save, NotExpected),
-        (source, save) => source.If(x => x > 2, NotExpected, save),
-        (source, save) => source.If(x => x > 2, NotExpected).ElseIf(x => x <= 2, save),
-        (source, save) => source.If(x => x > 2, NotExpected).Else(save),
-    ];
+    private static readonly Func<Func<Task>, Task>[] Forms = [.. FormsWith(run => run()), .. FormsWith(AwaitableOnce)];
 
-    private static Task NotExpected(int x) => throw new InvalidOperationException("The wrong branch runs.");
+    private static Func<Func<Task>, Task>[] FormsWith<T>(Func<Func<Task>, T> start)
+    {
+        var source = Task.FromResult(1);
+        return
+        [
+            run => source.If(x => x <= 2, _ => start(run)),
+            run => source.If(x => x <= 2, _ => start(run), NotExpected<T>),
+            run => source.If(x => x > 2, NotExpected<T>, _ => start(run)),
+            run => source.If(x => x > 2, NotExpected<T>).ElseIf(x => x <= 2, _ => start(run)),
+            run => source.If(x => x > 2, NotExpected<T>).Else(_ => start(run)),
+            run => source.If(x => x <= 2, _ => start(run)).ElseIf(x => x <= 2, NotExpected<T>).Else(NotExpected<T>),
+        ];
+    }
+
+    private static T NotExpected<T>(int x) => throw new InvalidOperationException("The wrong branch runs.");
+
+    // The ValueTasks of sockets and channels can only be awaited once, and so can this one.
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
+    private static async ValueTask AwaitableOnce(Func<Task> run) => await run();
 
     [Fact]
     public Task Test_If_TaskSource_WaitsForPlainTask() => Assert.AllAsync(Forms, async form =>
     {
         var finished = false;
-        await form(Task.FromResult(1), async _ => { await Task.Delay(20); finished = true; });
+        await form(async () => { await Task.Delay(20); finished = true; });
         Assert.True(finished);
     });
 
     [Fact]
     public Task Test_If_TaskSource_ReportsFailureOfPlainTask() => Assert.AllAsync(Forms, form =>
-        Assert.ThrowsAsync<TimeoutException>(() => form(Task.FromResult(1), async _ => { await Task.Yield(); throw new TimeoutException(); })));
+        Assert.ThrowsAsync<TimeoutException>(() => form(async () => { await Task.Yield(); throw new TimeoutException(); })));
+
+    [Fact]
+    public async Task Test_If_TaskSource_ValueTaskCanBeAwaitedAgain() =>
+        await await Task.FromResult(1).If(x => x <= 2, _ => AwaitableOnce(() => Task.Delay(1)), NotExpected<ValueTask>);
 }
 
 public class WhenExpressionsAsyncTests
